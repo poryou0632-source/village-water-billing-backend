@@ -1,0 +1,37 @@
+node_modules
+.env
+*.log
+
+# Python virtual environments
+easyocr-env/
+paddle-env/
+__pycache__/
+*.pyc
+
+# Local test artifacts
+image.png
+qr_result.txt
+
+# Uploaded/generated files
+uploads/*
+!uploads/.gitkeep
+
+
+# Python test files
+test-python-ocr.js
+test_qr.py
+ocr_test/
+
+# OCR debug output
+meter_roi_debug/
+ocr_digits/
+meter_ocr_result.json
+ocr_display_crop.png
+ocr_whole_window.png
+
+# Python OCR datasets and local models
+ai/dataset/
+ai/models/
+
+# Temporary files
+*.tmp

@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ใบแจ้งหนี้ค่าน้ำประปา - Smart Village</title>
+
+    <style>
+        @page {
+            size: A4;
+            margin: 10mm;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: "Noto Sans Thai", Tahoma, Arial, sans-serif;
+            color: #243247;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .invoice {
+            width: 100%;
+            min-height: 265mm;
+            position: relative;
+            padding: 5mm 3mm;
+            page-break-after: always;
+            break-after: page;
+        }
+
+        .invoice:last-child {
+            page-break-after: auto;
+            break-after: auto;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 16px;
+            padding-bottom: 15px;
+            margin-bottom: 18px;
+            border-bottom: 3px solid #23765b;
+        }
+
+        .brand h1 {
+            margin: 0 0 5px;
+            font-size: 25px;
+            color: #23765b;
+        }
+
+        .brand p {
+            margin: 0;
+            color: #64748b;
+        }
+
+        .invoice-title {
+            text-align: right;
+            min-width: 145px;
+        }
+
+        .invoice-title h2 {
+            margin: 0 0 5px;
+            font-size: 22px;
+            color: #1e293b;
+        }
+
+        .invoice-no {
+            overflow-wrap: anywhere;
+            color: #64748b;
+            font-size: 11px;
+        }
+
+        .section-title {
+            margin: 18px 0 9px;
+            padding: 7px 10px;
+            background: #edf7f2;
+            border-left: 4px solid #23765b;
+            font-weight: bold;
+        }
+
+        .customer-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px 22px;
+        }
+
+        .field-label {
+            color: #64748b;
+            font-size: 11px;
+        }
+
+        .field-value {
+            font-weight: bold;
+            overflow-wrap: anywhere;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+        }
+
+        th, td {
+            padding: 10px 8px;
+            border: 1px solid #dbe3ea;
+            vertical-align: middle;
+        }
+
+        th {
+            background: #f3f6f8;
+            font-weight: bold;
+            text-align: left;
+        }
+
+        .number {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .total-box {
+            width: 58%;
+            min-width: 260px;
+            margin: 18px 0 0 auto;
+        }
+
+        .total-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 7px 10px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .total-row strong,
+        .total-row span:last-child {
+            text-align: right;
+        }
+
+        .grand-total {
+            margin-top: 6px;
+            padding: 12px 10px;
+            border-radius: 4px;
+            background: #23765b;
+            color: white;
+            font-size: 16px;
+            font-weight: bold;
+        }
+
+        .status {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 20px;
+            background: #fff4d6;
+            color: #8a5a00;
+            font-weight: bold;
+        }
+
+        .status-paid {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .status-overdue,
+        .status-cancelled {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .note {
+            margin-top: 25px;
+            padding: 12px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 5px;
+        }
+
+        .note p {
+            margin: 5px 0 0;
+        }
+
+        .footer {
+            margin-top: 30px;
+            padding-top: 12px;
+            border-top: 1px solid #dbe3ea;
+            text-align: center;
+            color: #64748b;
+            font-size: 10px;
+        }
+
+        .empty {
+            color: #94a3b8;
+            font-weight: normal;
+        }
+
+        @media print {
+            body {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+        }
+    </style>
+</head>
+
+<body>
+<%
+    function formatDate(value) {
+        if (!value) return "-";
+
+        // จัดการวันที่ SQL โดยไม่ให้วันที่เลื่อนเพราะ timezone
+        const raw = String(value);
+        const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+        let date;
+
+        if (match) {
+            date = new Date(
+                Number(match[1]),
+                Number(match[2]) - 1,
+                Number(match[3])
+            );
+        } else {
+            date = new Date(value);
+        }
+
+        if (Number.isNaN(date.getTime())) return "-";
+
+        return date.toLocaleDateString("th-TH", {
+            day: "2-digit",
+            month: "long",
+            year: "numeric"
+        });
+    }
+
+    function formatBillingMonth(value) {
+    if (!value) return "-";
+
+    const raw = String(value);
+    const match = raw.match(/^(\d{4})-(\d{2})/);
+
+    let date;
+
+    if (match) {
+        date = new Date(
+            Number(match[1]),
+            Number(match[2]) - 1,
+            1
+        );
+    } else {
+        date = new Date(value);
+    }
+
+    if (Number.isNaN(date.getTime())) return "-";
+
+    return date.toLocaleDateString("th-TH", {
+        month: "long",
+        year: "numeric"
+    });
+}
+    function formatNumber(value) {
+        if (value === null || value === undefined || value === "") {
+            return "-";
+        }
+
+        const number = Number(value);
+
+        if (!Number.isFinite(number)) return "-";
+
+        return number.toLocaleString("th-TH", {
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 3
+        });
+    }
+
+    function formatMoney(value) {
+        const number = Number(value);
+
+        if (!Number.isFinite(number)) return "0.00";
+
+        return number.toLocaleString("th-TH", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+    }
+
+    function escapeHTML(value) {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    const pricePerUnit = 6;
+%>
+
+<% if (!Array.isArray(bills) || bills.length === 0) { %>
+    <section class="invoice">
+        <h2>ไม่พบข้อมูลใบแจ้งหนี้</h2>
+        <p>ไม่พบรายการใบแจ้งหนี้สำหรับเดือนที่เลือก</p>
+    </section>
+<% } else { %>
+
+<% bills.forEach(function(bill) {
+    const usage = Number(bill.UsageUnit ?? 0);
+    const amount = Number(bill.Amount ?? bill.TotalAmount ?? 0);
+    const waterCharge = Number(
+        bill.WaterCharge ?? (usage * pricePerUnit)
+    );
+
+    const referenceNo = bill.ReferenceNo ||
+        `WTR-${bill.BillID ?? "-"}`;
+
+    const billingMonth = bill.BillingMonth || bill.BillMonth;
+
+    let statusText = "รอชำระเงิน";
+    let statusClass = "";
+
+    if (bill.Status === "Paid") {
+        statusText = "ชำระแล้ว";
+        statusClass = "status-paid";
+    } else if (bill.Status === "Overdue") {
+        statusText = "เกินกำหนดชำระ";
+        statusClass = "status-overdue";
+    } else if (bill.Status === "Cancelled") {
+        statusText = "ยกเลิกใบแจ้งหนี้";
+        statusClass = "status-cancelled";
+    } else if (bill.Status === "PendingVerification") {
+        statusText = "รอตรวจสอบการชำระ";
+    }
+%>
+
+    <section class="invoice">
+
+        <div class="header">
+            <div class="brand">
+                <h1>SMART VILLAGE</h1>
+                <p>ระบบจัดการค่าน้ำประปาหมู่บ้าน</p>
+                <p>ใบแจ้งหนี้ค่าน้ำประปา</p>
+            </div>
+
+            <div class="invoice-title">
+                <h2>ใบแจ้งหนี้</h2>
+                <div class="invoice-no">
+                    เลขที่: <%= escapeHTML(referenceNo) %>
+                </div>
+                <div class="invoice-no">
+                    เดือนที่เรียกเก็บ: <%= formatBillingMonth(billingMonth) %>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">ข้อมูลผู้ใช้น้ำ</div>
+
+        <div class="customer-grid">
+            <div>
+                <div class="field-label">รหัสลูกบ้าน</div>
+                <div class="field-value">
+                    <%= escapeHTML(bill.CustomerCode || "-") %>
+                </div>
+            </div>
+
+            <div>
+                <div class="field-label">ชื่อผู้ใช้น้ำ</div>
+                <div class="field-value">
+                    <%= escapeHTML(bill.CustomerName || "-") %>
+                </div>
+            </div>
+
+            <div>
+                <div class="field-label">บ้านเลขที่</div>
+                <div class="field-value">
+                    <%= escapeHTML(bill.HouseNo || "-") %>
+                </div>
+            </div>
+
+            <div>
+                <div class="field-label">วันที่ออกใบแจ้งหนี้</div>
+                <div class="field-value">
+                    <%= formatDate(bill.IssueDate) %>
+                </div>
+            </div>
+
+            <div>
+                <div class="field-label">วันครบกำหนดชำระ</div>
+                <div class="field-value">
+                    <%= formatDate(bill.DueDate) %>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">รายละเอียดการใช้น้ำ</div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>รายการ</th>
+                    <th class="number">เลขมิเตอร์ครั้งก่อน</th>
+                    <th class="number">เลขมิเตอร์ปัจจุบัน</th>
+                    <th class="number">ปริมาณน้ำ (หน่วย)</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                <tr>
+                    <td>ค่าน้ำประปา</td>
+                    <td class="number">
+                        <%= formatNumber(bill.PreviousReading) %>
+                    </td>
+                    <td class="number">
+                        <%= formatNumber(bill.CurrentReading) %>
+                    </td>
+                    <td class="number">
+                        <%= formatNumber(usage) %>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="section-title">สรุปยอดชำระ</div>
+
+        <div class="total-box">
+            <div class="total-row">
+                <span>ปริมาณน้ำที่ใช้</span>
+                <strong><%= formatNumber(usage) %> หน่วย</strong>
+            </div>
+
+            <div class="total-row">
+                <span>อัตราค่าน้ำ</span>
+                <strong><%= formatMoney(pricePerUnit) %> บาท/หน่วย</strong>
+            </div>
+
+            <div class="total-row">
+                <span>ค่าน้ำประปา</span>
+                <strong><%= formatMoney(waterCharge) %> บาท</strong>
+            </div>
+
+            <div class="total-row grand-total">
+                <span>ยอดรวมที่ต้องชำระ</span>
+                <span><%= formatMoney(amount) %> บาท</span>
+            </div>
+        </div>
+
+        <div class="section-title">สถานะการชำระเงิน</div>
+
+        <div>
+            <span class="status <%= statusClass %>">
+                <%= statusText %>
+            </span>
+        </div>
+
+        <div class="note">
+            <strong>หมายเหตุ</strong>
+            <p>
+                ค่าน้ำคำนวณจากปริมาณน้ำที่ใช้จริง
+                ในอัตราหน่วยละ 6 บาท 
+            </p>
+            <p>
+                กรุณาชำระเงินภายในวันครบกำหนดที่ระบุในใบแจ้งหนี้
+            </p>
+        </div>
+
+        <div class="footer">
+            เอกสารจากระบบจัดการค่าน้ำประปาหมู่บ้าน Smart Village
+            <br>
+            เลขที่ใบแจ้งหนี้: <%= escapeHTML(referenceNo) %>
+        </div>
+
+    </section>
+
+<% }); %>
+<% } %>
+
+</body>
+</html>
