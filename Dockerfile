@@ -8,13 +8,9 @@ WORKDIR /app
 
 # Install Python and system libraries required by OpenCV
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 \
-    python3-venv \
-    libglib2.0-0 \
-    libgl1 \
-    libgomp1 \
+    python3 python3-venv unzip libglib2.0-0 libgl1 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-
+    
 # Install Node.js dependencies
 COPY package*.json ./
 RUN npm ci
