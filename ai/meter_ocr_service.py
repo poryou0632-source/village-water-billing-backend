@@ -1932,15 +1932,13 @@ def main():
 
         print()
 
+        
         print(
-
             "python "
-
-            "ai\\\meter_ocr_service.py "
-
-            "ai\\\image.png"
-
+            "ai/meter_ocr_service.py "
+            "image.png"
         )
+
 
         print()
 
