@@ -6,7 +6,8 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# Install Python, OpenCV and Chromium shared libraries for Puppeteer
+
+# Install Python, OpenCV, Chromium libraries and Thai fonts
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv unzip \
     libglib2.0-0 libgl1 libgomp1 \
@@ -18,8 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrandr2 libgbm1 libasound2 \
     libcairo2 libpango-1.0-0 libpangocairo-1.0-0 \
     libgdk-pixbuf-2.0-0 \
+    fonts-noto-core fonts-noto-extra fonts-tlwg \
+    && fc-cache -f -v \
     && rm -rf /var/lib/apt/lists/*
-
 
 # Install Node.js dependencies
 COPY package*.json ./
