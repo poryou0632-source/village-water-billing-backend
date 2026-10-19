@@ -147,7 +147,7 @@ export async function detectMeterReading(req, res, next) {
             SELECT
                 mr.ReadingID,
                 mr.MeterID,
-                mr.ReadingMonth,
+                DATE_FORMAT(mr.ReadingMonth, '%Y-%m') AS ReadingMonth,
                 mr.Status AS ReadingStatus,
 
                 m.CustomerID,
@@ -385,10 +385,7 @@ export async function detectMeterReading(req, res, next) {
                         mimeType: req.file.mimetype,
                         readingId: normalizedReadingId,
                         attemptNo,
-                        readingMonth:
-                            readingInfo.ReadingMonth instanceof Date
-                                ? readingInfo.ReadingMonth.toISOString().slice(0, 10)
-                                : String(readingInfo.ReadingMonth || "")
+                        readingMonth: String(readingInfo.ReadingMonth || "")
                     });
 
                     googleDriveFileId = driveResult.fileId;
