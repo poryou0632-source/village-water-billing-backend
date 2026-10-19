@@ -1,4 +1,6 @@
 
+import { uploadMeterImageToGoogleDrive } from "../services/googleDriveService.js";
+
 import { pool } from "../config/db.js";
 import { runPythonMeterOCR } from "../services/pythonOcrService.js";
 import fs from "fs/promises";
@@ -292,6 +294,7 @@ export async function detectMeterReading(req, res, next) {
         let savedImagePath = null;
         let relativeImagePath = null;
         let attemptResult = null;
+        let googleDriveFileId = null;
 
         for (
             let retry = 0;
@@ -332,7 +335,7 @@ export async function detectMeterReading(req, res, next) {
                 AIStatus: aiStatus,
                 IsSelected: 0
             });
-
+          
             try {
                 const [insertResult] = await pool.query(
                     `
@@ -367,7 +370,45 @@ export async function detectMeterReading(req, res, next) {
                     AttemptNo: attemptNo
                 });
 
+                // อัปโหลดรูปต้นฉบับไป Google Drive
+                try {
+                    const driveResult = await uploadMeterImageToGoogleDrive({
+                        imageBuffer: req.file.buffer,
+                        fileName: path.basename(savedImagePath),
+                        mimeType: req.file.mimetype,
+                        readingId: normalizedReadingId,
+                        attemptNo
+                    });
+
+                    googleDriveFileId = driveResult.fileId;
+
+                    // บันทึก Google Drive File ID ลง TiDB
+                    await pool.query(
+                        `
+                        UPDATE meter_reading_attempts
+                        SET GoogleDriveFileID = ?
+                        WHERE AttemptID = ?
+                        `,
+                        [
+                            googleDriveFileId,
+                            attemptResult.insertId
+                        ]
+                    );
+
+                    console.log("Google Drive upload successful:", {
+                        AttemptID: attemptResult.insertId,
+                        GoogleDriveFileID: googleDriveFileId
+                    });
+                } catch (driveError) {
+                    // หากอัปโหลดไม่สำเร็จ ให้ OCR และการบันทึกผลเดิมทำงานต่อ
+                    console.error(
+                        "Google Drive upload failed:",
+                        driveError.message
+                    );
+                }
+
                 break;
+
             } catch (insertError) {
                 if (isDuplicateAttemptError(insertError)) {
                     console.warn(
@@ -429,7 +470,8 @@ export async function detectMeterReading(req, res, next) {
 
                 attemptId: attemptResult.insertId,
                 attemptNo,
-                imagePath: relativeImagePath
+                imagePath: relativeImagePath,
+        googleDriveFileId
             }
         });
 
