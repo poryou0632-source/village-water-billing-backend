@@ -1065,7 +1065,7 @@ export async function updateMeterReading(
 
             await pool.query(
 
-                "SELECT * FROM meter_readings WHERE ReadingID = ? LIMIT 1",
+                "SELECT *, DATE_FORMAT(ReadingMonth, '%Y-%m') AS ReadingMonthKey FROM meter_readings WHERE ReadingID = ? LIMIT 1",
 
                 [id]
 
@@ -1107,49 +1107,12 @@ export async function updateMeterReading(
 
         // =================================================
 
+        const readingMonthKey = String(
+            meterReading.ReadingMonthKey ?? ""
+        ).slice(0, 7);
+
         const isFirstLiveMonth =
-
-            (() => {
-
-                // TiDB / mysql2 อาจคืน DATE เป็น JavaScript Date object
-
-                // จึง normalize ให้เป็น YYYY-MM ก่อนตรวจว่าเป็นเดือนแรก
-
-                // เพื่อรองรับทั้ง Date object และ string
-
-                if (meterReading.ReadingMonth instanceof Date) {
-
-                    const year =
-
-                        meterReading.ReadingMonth.getFullYear();
-
-                    const month =
-
-                        String(
-
-                            meterReading.ReadingMonth.getMonth() + 1
-
-                        ).padStart(2, "0");
-
-                    return `${year}-${month}` ===
-
-                        FIRST_LIVE_MONTH;
-
-                }
-
-                const rawReadingMonth =
-
-                    String(
-
-                        meterReading.ReadingMonth ?? ""
-
-                    );
-
-                return rawReadingMonth.slice(0, 7) ===
-
-                    FIRST_LIVE_MONTH;
-
-            })();
+            readingMonthKey === FIRST_LIVE_MONTH;
 
         let usage = null;
 
