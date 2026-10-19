@@ -377,7 +377,8 @@ export async function detectMeterReading(req, res, next) {
                         fileName: path.basename(savedImagePath),
                         mimeType: req.file.mimetype,
                         readingId: normalizedReadingId,
-                        attemptNo
+                        attemptNo,
+                        readingMonth: readingInfo.ReadingMonth
                     });
 
                     googleDriveFileId = driveResult.fileId;
@@ -471,7 +472,7 @@ export async function detectMeterReading(req, res, next) {
                 attemptId: attemptResult.insertId,
                 attemptNo,
                 imagePath: relativeImagePath,
-        googleDriveFileId
+                googleDriveFileId
             }
         });
 

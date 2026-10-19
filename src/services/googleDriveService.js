@@ -12,7 +12,8 @@ export async function uploadMeterImageToGoogleDrive({
     fileName,
     mimeType = "image/jpeg",
     readingId,
-    attemptNo
+    attemptNo,
+    readingMonth
 }) {
     if (!GOOGLE_DRIVE_UPLOAD_URL) {
         throw new Error(
@@ -30,8 +31,22 @@ export async function uploadMeterImageToGoogleDrive({
         throw new Error("Invalid image buffer");
     }
 
-    if (imageBuffer.length === 0 || imageBuffer.length > MAX_IMAGE_SIZE) {
+    if (
+        imageBuffer.length === 0 ||
+        imageBuffer.length > MAX_IMAGE_SIZE
+    ) {
         throw new Error("Image must be between 1 byte and 5 MB");
+    }
+
+    // Convert date from TiDB (2026-10-01) to YYYY-MM (2026-10)
+    const normalizedReadingMonth = String(readingMonth || "").slice(0, 7);
+
+    if (
+        !/^\d{4}-(0[1-9]|1[0-2])$/.test(normalizedReadingMonth)
+    ) {
+        throw new Error(
+            "Invalid readingMonth. Expected YYYY-MM, for example 2026-10"
+        );
     }
 
     const allowedTypes = [
@@ -44,10 +59,14 @@ export async function uploadMeterImageToGoogleDrive({
         throw new Error("Unsupported image type");
     }
 
-    const safeFileName = String(fileName)
+    const safeFileName = String(fileName || "")
         .split(/[\\/]/)
         .pop()
         .replace(/[^a-zA-Z0-9._-]/g, "_");
+
+    if (!safeFileName || safeFileName.length > 150) {
+        throw new Error("Invalid file name");
+    }
 
     const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
         method: "POST",
@@ -60,7 +79,8 @@ export async function uploadMeterImageToGoogleDrive({
             mimeType,
             imageBase64: imageBuffer.toString("base64"),
             readingId,
-            attemptNo
+            attemptNo,
+            readingMonth: normalizedReadingMonth
         }),
         signal: AbortSignal.timeout(60000)
     });
@@ -82,6 +102,8 @@ export async function uploadMeterImageToGoogleDrive({
     return {
         fileId: result.fileId,
         fileName: result.fileName,
+        folderPath: result.folderPath,
+        readingMonth: result.readingMonth,
         storage: "google_drive"
     };
 }
