@@ -605,8 +605,8 @@ export async function createMeterReading(
         // =================================================
 
         const isFirstLiveMonth =
-
-            ReadingMonth === FIRST_LIVE_MONTH;
+            String(ReadingMonth ?? "").slice(0, 7) === 
+            FIRST_LIVE_MONTH;
 
         let previous = null;
 
@@ -2027,8 +2027,8 @@ export async function createMeterReadingDraft(
         // =================================================
 
         const isFirstLiveMonth =
-
-            ReadingMonth === FIRST_LIVE_MONTH;
+    	    String(ReadingMonth ?? "").slice(0, 7) === 
+            FIRST_LIVE_MONTH;
 
         let previous = null;
 
