@@ -371,17 +371,28 @@ export async function detectMeterReading(req, res, next) {
                 });
 
                 // อัปโหลดรูปต้นฉบับไป Google Drive
+                
                 try {
+                    console.log("ReadingMonth before Google Drive upload:", {
+                        value: readingInfo.ReadingMonth,
+                        type: typeof readingInfo.ReadingMonth,
+                        isDate: readingInfo.ReadingMonth instanceof Date
+                    });
+
                     const driveResult = await uploadMeterImageToGoogleDrive({
                         imageBuffer: req.file.buffer,
                         fileName: path.basename(savedImagePath),
                         mimeType: req.file.mimetype,
                         readingId: normalizedReadingId,
                         attemptNo,
-                        readingMonth: String(readingInfo.ReadingMonth || "").slice(0, 7)
+                        readingMonth:
+                            readingInfo.ReadingMonth instanceof Date
+                                ? readingInfo.ReadingMonth.toISOString().slice(0, 10)
+                                : String(readingInfo.ReadingMonth || "")
                     });
 
                     googleDriveFileId = driveResult.fileId;
+
 
                     // บันทึก Google Drive File ID ลง TiDB
                     await pool.query(
