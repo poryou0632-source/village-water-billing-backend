@@ -378,7 +378,7 @@ export async function detectMeterReading(req, res, next) {
                         mimeType: req.file.mimetype,
                         readingId: normalizedReadingId,
                         attemptNo,
-                        readingMonth: readingInfo.ReadingMonth
+                        readingMonth: String(readingInfo.ReadingMonth || "").slice(0, 7)
                     });
 
                     googleDriveFileId = driveResult.fileId;
