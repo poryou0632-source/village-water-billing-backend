@@ -38,16 +38,26 @@ export async function uploadMeterImageToGoogleDrive({
         throw new Error("Image must be between 1 byte and 5 MB");
     }
 
-    // Convert date from TiDB (2026-10-01) to YYYY-MM (2026-10)
-    const normalizedReadingMonth = String(readingMonth || "").slice(0, 7);
+    // Normalize ReadingMonth from TiDB to YYYY-MM
+    let rawReadingMonth;
 
-    if (
-        !/^\d{4}-(0[1-9]|1[0-2])$/.test(normalizedReadingMonth)
-    ) {
+    if (readingMonth instanceof Date) {
+        rawReadingMonth = readingMonth.toISOString().slice(0, 10);
+    } else {
+        rawReadingMonth = String(readingMonth || "").trim();
+    }
+
+    const monthMatch = rawReadingMonth.match(
+        /^(\d{4}-(0[1-9]|1[0-2]))(?:-\d{2})?(?:[T ].*)?$/
+    );
+
+    if (!monthMatch) {
         throw new Error(
-            "Invalid readingMonth. Expected YYYY-MM, for example 2026-10"
+            `Invalid readingMonth: ${rawReadingMonth}. Expected YYYY-MM or YYYY-MM-DD`
         );
     }
+
+    const normalizedReadingMonth = monthMatch[1];
 
     const allowedTypes = [
         "image/jpeg",
