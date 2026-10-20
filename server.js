@@ -14,6 +14,8 @@ import billingRoutes from "./src/routes/billingRoutes.js";
 import paymentRoutes from "./src/routes/paymentRoutes.js";
 import aiRoutes from "./src/routes/aiRoutes.js";
 import authRoutes from "./src/routes/authRoutes.js";
+import verificationRoutes from "./src/routes/verificationRoutes.js";
+
 // Middleware
 import {
     errorHandler,
@@ -96,6 +98,9 @@ app.use("/api/billing", billingRoutes);
 app.use("/api/payments", paymentRoutes);
 
 app.use("/api/ai", aiRoutes);
+
+app.use("/api/verifications", verificationRoutes);
+
 
 // =====================================
 // Error Handler

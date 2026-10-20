@@ -117,3 +117,79 @@ export async function uploadMeterImageToGoogleDrive({
         storage: "google_drive"
     };
 }
+
+
+export async function getMeterImageFromGoogleDrive(fileId) {
+    if (!GOOGLE_DRIVE_UPLOAD_URL) {
+        throw new Error(
+            "Missing GOOGLE_DRIVE_UPLOAD_URL environment variable"
+        );
+    }
+
+    if (!GOOGLE_DRIVE_UPLOAD_TOKEN) {
+        throw new Error(
+            "Missing GOOGLE_DRIVE_UPLOAD_TOKEN environment variable"
+        );
+    }
+
+    const normalizedFileId = String(fileId || "").trim();
+
+    if (!normalizedFileId || normalizedFileId.length > 200) {
+        throw new Error("Invalid Google Drive file ID");
+    }
+
+    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            action: "getImage",
+            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
+            fileId: normalizedFileId
+        }),
+        signal: AbortSignal.timeout(60000)
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `Google Drive image request failed: HTTP ${response.status}`
+        );
+    }
+
+    const result = await response.json();
+
+    if (!result.success || !result.imageBase64) {
+        throw new Error(
+            result.message || "Unable to retrieve Google Drive image"
+        );
+    }
+
+    const allowedTypes = [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ];
+
+    if (!allowedTypes.includes(result.mimeType)) {
+        throw new Error("Unsupported image type");
+    }
+
+    const imageBuffer = Buffer.from(
+        result.imageBase64,
+        "base64"
+    );
+
+    if (
+        imageBuffer.length === 0 ||
+        imageBuffer.length > 5 * 1024 * 1024
+    ) {
+        throw new Error("Invalid image size");
+    }
+
+    return {
+        buffer: imageBuffer,
+        mimeType: result.mimeType,
+        fileName: result.fileName || "meter-image"
+    };
+}
