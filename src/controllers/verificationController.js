@@ -4,8 +4,18 @@ import { pool } from "../config/db.js";
 // =============================================
 // ดึงรายการ OCR ที่รอเจ้าหน้าที่ตรวจสอบ
 // =============================================
+
 export async function getPendingVerifications(req, res, next) {
     try {
+
+        const [deletedRows] = await pool.execute(`
+            SELECT AttemptID, ReadingID, VerificationStatus
+            FROM meter_reading_attempts
+            WHERE AttemptID IN (300006, 330001, 330002, 330003, 330004)
+        `);
+
+        console.log("[VERIFICATION DELETED-ROW CHECK]", deletedRows);
+
         const [rows] = await pool.execute(`
             SELECT
                 a.AttemptID,
@@ -24,6 +34,8 @@ export async function getPendingVerifications(req, res, next) {
             LIMIT 100
         `);
 
+        res.set("Cache-Control", "no-store");
+
         return res.json({
             success: true,
             count: rows.length,
@@ -33,6 +45,7 @@ export async function getPendingVerifications(req, res, next) {
         return next(error);
     }
 }
+
 
 
 /**
