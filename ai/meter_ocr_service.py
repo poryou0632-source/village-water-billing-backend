@@ -1,6 +1,8 @@
 import sys
 
 import json
+import re
+import time
 
 from pathlib import Path
 
@@ -57,6 +59,8 @@ from paddleocr import TextRecognition
 MODEL_NAME = "PP-OCRv6_medium_rec"
 
 MIN_CONFIDENCE = 0.70
+# Stop trying more image variants once a clean 4-digit result is very confident.
+FAST_ACCEPT_CONFIDENCE = 0.90
 
 BLACK_DIGIT_COUNT = 4
 
@@ -1605,10 +1609,15 @@ def detect_display_candidates(image):
     # Keep return format compatible with process_image().
     return [item["box"] for item in unique]
 
+def process_image(image_path, model=None):
 
-def process_image(image_path):
+    """Auto-detect likely meter counter window, then OCR full window.
 
-    """Auto-detect likely meter counter window, then OCR full window."""
+    If a model is provided by the persistent worker, reuse it instead of
+    loading a new PaddleOCR model for each image.
+    """
+
+    process_started_at = time.perf_counter()
 
     print()
 
@@ -1661,16 +1670,39 @@ def process_image(image_path):
     cv2.imwrite(str(debug_dir / "detected_candidates.jpg"), annotated)
 
     if not candidates:
+        # The frontend may already send a cropped image containing only
+        # the meter counter. In that case, use the whole image as an ROI
+        # only when its dimensions resemble a horizontal counter crop.
+        aspect_ratio = w / float(max(1, h))
+        is_likely_counter_crop = (
+            w >= 200
+            and h >= 60
+            and 1.8 <= aspect_ratio <= 4.8
+        )
 
-        print("No rectangular counter candidate detected.")
+        if is_likely_counter_crop:
+            print(
+                "No rectangular ROI found; input resembles a pre-cropped "
+                "counter. Using the full image as a fallback ROI."
+            )
+            candidates = [(0, 0, w, h)]
+            cv2.imwrite(
+                str(debug_dir / "fallback_full_image_roi.jpg"),
+                image
+            )
+        else:
+            print("No rectangular counter candidate detected.")
+            return create_uncertain_result(
+                image_path, [], "ROI_NOT_FOUND"
+            )
 
-        return create_uncertain_result(image_path, [], "ROI_NOT_FOUND")
-
-    print("Loading PP-OCRv6...")
-
-    model = TextRecognition(model_name=MODEL_NAME, device="cpu")
-
-    print("Model loaded.")
+    if model is None:
+        model_load_started_at = time.perf_counter()
+        print("Loading PP-OCRv6...")
+        model = TextRecognition(model_name=MODEL_NAME, device="cpu")
+        print(f"Model loaded in {time.perf_counter() - model_load_started_at:.2f}s.")
+    else:
+        print("Using already-loaded PP-OCRv6 model.")
 
     best = None
 
@@ -1692,7 +1724,35 @@ def process_image(image_path):
 
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
 
-        variants = [("gray", gray), ("clahe", clahe)]
+        # Extra conservative variant: suppress saturated blue frame lines
+        # before OCR. Keep the original gray/CLAHE variants for comparison.
+        # Inpainting is limited to blue pixels so black digit strokes remain.
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        blue_mask = cv2.inRange(
+            hsv,
+            np.array([85, 35, 35], dtype=np.uint8),
+            np.array([135, 255, 255], dtype=np.uint8),
+        )
+        if cv2.countNonZero(blue_mask) > 0:
+            blue_mask = cv2.dilate(
+                blue_mask,
+                cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+                iterations=1,
+            )
+            debordered_bgr = cv2.inpaint(roi, blue_mask, 2, cv2.INPAINT_TELEA)
+            debordered_gray = cv2.cvtColor(debordered_bgr, cv2.COLOR_BGR2GRAY)
+            debordered_clahe = cv2.createCLAHE(
+                clipLimit=2.0, tileGridSize=(8, 8)
+            ).apply(debordered_gray)
+            variants = [
+                ("gray", gray),
+                ("clahe", clahe),
+                ("deborder", debordered_gray),
+                ("deborder_clahe", debordered_clahe),
+            ]
+            cv2.imwrite(str(debug_dir / f"auto_roi_{idx:02d}_deborder.png"), debordered_gray)
+        else:
+            variants = [("gray", gray), ("clahe", clahe)]
 
         for variant_name, variant in variants:
 
@@ -1732,7 +1792,16 @@ def process_image(image_path):
 
                 confidence = None
 
-            digits = "".join(ch for ch in raw_text if ch in "0123456789")
+            # Accept exactly four ASCII digits. PaddleOCR may insert spaces
+            # between recognized digits (for example, "5 9 0 2"). Remove
+            # whitespace only when the entire result consists of four digits
+            # separated by whitespace; reject letters, punctuation, and any
+            # extra text rather than accidentally joining unrelated numbers.
+            spaced_digits_pattern = r"^[0-9](?:\s*[0-9]){3}$"
+            if re.fullmatch(spaced_digits_pattern, raw_text):
+                digits = re.sub(r"\s+", "", raw_text)
+            else:
+                digits = ""
 
             print(
 
@@ -1781,6 +1850,16 @@ def process_image(image_path):
                         "roi_path": str(roi_path),
 
                     }
+
+                # Fast path: a clean four-digit result with confidence >= 0.90
+                # is accepted immediately; skip remaining image variants.
+                # Lower-confidence results still test other variants as before.
+                if confidence >= FAST_ACCEPT_CONFIDENCE:
+                    print(
+                        f"Fast path: accepted {digits} from {variant_name} "
+                        f"at confidence {confidence:.4f}; skipping remaining variants."
+                    )
+                    break
 
     if best is None:
 
@@ -1882,7 +1961,7 @@ def process_image(image_path):
 
         "confidence": round(confidence, 4),
 
-        "minimumConfidence": round(confidence, 4),
+        "minimumConfidence": MIN_CONFIDENCE,
 
         "requiresConfirmation": False,
 
@@ -1895,6 +1974,8 @@ def process_image(image_path):
     print("=" * 70)
 
     print("FINAL RESULT: SUCCESS")
+
+    print(f"OCR processing time (after model load): {time.perf_counter() - process_started_at:.2f}s")
 
     print(f"Digits: {digits}")
 
@@ -1918,55 +1999,56 @@ def process_image(image_path):
 
 # ============================================================
 
+def run_worker():
+    """Persistent JSON-lines worker. Loads PaddleOCR once per process."""
+    import contextlib
+
+    print("Loading PP-OCRv6 persistent worker...", file=sys.stderr, flush=True)
+    started = time.perf_counter()
+    model = TextRecognition(model_name=MODEL_NAME, device="cpu")
+    print(
+        f"Persistent OCR model ready in {time.perf_counter() - started:.2f}s.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+            image_path = Path(request.get("imagePath", ""))
+            if not image_path.is_file():
+                result = create_uncertain_result(str(image_path), [], "IMAGE_READ_FAILED")
+            else:
+                # Keep all existing OCR diagnostics off stdout; stdout is the
+                # machine-readable one-line response channel for Node.js.
+                with contextlib.redirect_stdout(sys.stderr):
+                    result = process_image(image_path, model=model)
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+        except Exception as error:
+            print(
+                json.dumps({"status": "ERROR", "error": str(error)}, ensure_ascii=False),
+                flush=True,
+            )
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
+        run_worker()
+        return
 
     if len(sys.argv) < 2:
-
-        print()
-
-        print(
-
-            "Usage:"
-
-        )
-
-        print()
-
-        
-        print(
-            "python "
-            "ai/meter_ocr_service.py "
-            "image.png"
-        )
-
-
-        print()
-
+        print("Usage: python ai/meter_ocr_service.py image.png | --worker")
         sys.exit(1)
 
-    image_path = Path(
-
-        sys.argv[1]
-
-    )
-
+    image_path = Path(sys.argv[1])
     if not image_path.exists():
-
-        print(
-
-            f"ERROR: Image not found: "
-
-            f"{image_path}"
-
-        )
-
+        print(f"ERROR: Image not found: {image_path}")
         sys.exit(1)
 
-    process_image(
-
-        image_path
-
-    )
+    process_image(image_path)
 
 # ============================================================
 
