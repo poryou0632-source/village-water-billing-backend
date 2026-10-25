@@ -110,6 +110,8 @@ export async function getAllMeterReadings(
 
                 mr.Status,
 
+                mr.Remark,
+
                 mr.VerifiedAt,
 
                 mr.CreatedAt
@@ -209,6 +211,8 @@ export async function getMeterReadingById(
                     mr.ReaderID,
 
                     mr.Status,
+
+                    mr.Remark,
 
                     mr.VerifiedAt,
 
@@ -888,6 +892,8 @@ export async function createMeterReading(
 
                     mr.Status,
 
+                    mr.Remark,
+
                     mr.VerifiedAt,
 
                     mr.CreatedAt
@@ -999,7 +1005,9 @@ export async function updateMeterReading(
 
             Status,
 
-            AttemptID
+            AttemptID,
+
+            Remark
 
         } = req.body;
 
@@ -1236,7 +1244,9 @@ await pool.query(
 
         Status = ?,
 
-        VerifiedAt = ?
+        VerifiedAt = ?,
+
+        Remark = COALESCE(?, Remark)
 
     WHERE ReadingID = ?
 
@@ -1255,6 +1265,8 @@ await pool.query(
         finalStatus,
 
         verifiedAt,
+
+        (Remark === undefined || Remark === null) ? null : String(Remark).trim().slice(0, 1000),
 
         id
 
@@ -1447,6 +1459,8 @@ await pool.query(
                     mr.ReaderID,
 
                     mr.Status,
+
+                    mr.Remark,
 
                     mr.VerifiedAt,
 
@@ -2188,6 +2202,8 @@ export async function createMeterReadingDraft(
                     mr.ReaderID,
 
                     mr.Status,
+
+                    mr.Remark,
 
                     mr.VerifiedAt,
 
