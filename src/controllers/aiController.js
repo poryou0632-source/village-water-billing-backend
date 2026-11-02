@@ -16,12 +16,6 @@ const METER_IMAGE_DIR = path.resolve(
     "uploads",
     "meter-readings"
 );
-
-// true เมื่อกำหนด KEEP_OCR_DEBUG_FILES=true ใน .env
-// ใช้เฉพาะช่วงทดสอบ OCR เท่านั้น
-const KEEP_OCR_DEBUG_FILES =
-    process.env.KEEP_OCR_DEBUG_FILES === "true";
-
 // ============================================================
 // ตรวจสอบ Duplicate Attempt
 // ============================================================
@@ -493,32 +487,22 @@ export async function detectMeterReading(req, res, next) {
 
     } finally {
         // ----------------------------------------------------
-        // 10. จัดการ Temporary Folder
+        // 10. ลบ Temporary Folder หลังประมวลผล OCR เสร็จ
         // ----------------------------------------------------
 
         if (tempDir) {
-            if (KEEP_OCR_DEBUG_FILES) {
-                // เก็บภาพต้นฉบับและ ROI debug ไว้ตรวจสอบ
-                console.log(
-                    "OCR DEBUG folder kept:",
-                    tempDir
-                );
-            } else {
-                try {
-                    await fs.rm(tempDir, {
-                        recursive: true,
-                        force: true
-                    });
+            try {
+                await fs.rm(tempDir, {
+                    recursive: true,
+                    force: true
+                });
 
-                    console.log(
-                        "Temporary OCR folder removed"
-                    );
-                } catch (cleanupError) {
-                    console.error(
-                        "Failed to cleanup OCR folder:",
-                        cleanupError
-                    );
-                }
+                console.log("Temporary OCR folder removed");
+            } catch (cleanupError) {
+                console.error(
+                    "Failed to cleanup OCR folder:",
+                    cleanupError
+                );
             }
         }
     }
