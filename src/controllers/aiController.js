@@ -111,8 +111,7 @@ export async function detectMeterReading(req, res, next) {
         // ----------------------------------------------------
         // 2. ตรวจสอบ ReadingID
         // ----------------------------------------------------
-
-        const readingId = req.body?.readingId;
+        const readingId = req.body?.ReadingID ?? req.body?.readingId;
         const normalizedReadingId = Number(readingId);
 
         console.log("ReadingID received:", readingId);
