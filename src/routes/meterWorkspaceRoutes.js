@@ -3,7 +3,8 @@
 import { Router } from "express";
 
 import {
-    getMeterWorkspace
+    getMeterWorkspace,
+    generateMeterMonth
 } from "../controllers/meterWorkspaceController.js";
 
 const router = Router();
@@ -13,11 +14,15 @@ const router = Router();
 // =====================================
 
 // GET /api/meter-workspace
-// GET /api/meter-workspace?month=2026-10
-
 router.get(
     "/",
     getMeterWorkspace
+);
+
+// POST /api/meter-workspace/generate
+router.post(
+    "/generate",
+    generateMeterMonth
 );
 
 export default router;

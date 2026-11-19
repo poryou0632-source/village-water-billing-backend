@@ -1,4 +1,7 @@
 // src/controllers/meterWorkspaceController.js
+import {
+    generateNextMonth
+} from "../services/generateMonthService.js";
 
 import {
     getWorkspaceData
@@ -77,4 +80,45 @@ export async function getMeterWorkspace(
 
     }
 
+}
+
+// =====================================
+// POST Generate Meter Month
+// POST /api/meter-workspace/generate
+// =====================================
+
+export async function generateMeterMonth(req, res) {
+    try {
+        const { fromMonth, toMonth } = req.body;
+
+        if (
+            !/^\d{4}-\d{2}$/.test(fromMonth || "") ||
+            !/^\d{4}-\d{2}$/.test(toMonth || "")
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "กรุณาระบุเดือนในรูปแบบ YYYY-MM"
+            });
+        }
+
+        const result = await generateNextMonth(
+            fromMonth,
+            toMonth
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "สร้างรายการมิเตอร์ประจำเดือนเรียบร้อย",
+            data: result
+        });
+
+    } catch (err) {
+        console.error("generateMeterMonth error:", err);
+
+        return res.status(500).json({
+            success: false,
+            message: err.message ||
+                "ไม่สามารถสร้างรายการมิเตอร์ประจำเดือนได้"
+        });
+    }
 }
