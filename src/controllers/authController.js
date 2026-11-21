@@ -3,8 +3,53 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "../config/db.js";
 
-// POST /api/auth/register
-// สร้างคำขอสมัครสมาชิก โดยรอเจ้าหน้าที่อนุมัติก่อน
+
+// ==========================================
+// ตรวจสอบ LINE ID Token กับ LINE Server
+// ==========================================
+async function verifyLineIdToken(idToken) {
+    if (!process.env.LINE_CHANNEL_ID) {
+        throw new Error("LINE_CHANNEL_ID is not configured");
+    }
+
+    if (!idToken || typeof idToken !== "string") {
+        return null;
+    }
+
+    const response = await fetch(
+        "https://api.line.me/oauth2/v2.1/verify",
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            body: new URLSearchParams({
+                id_token: idToken,
+                client_id: process.env.LINE_CHANNEL_ID
+            })
+        }
+    );
+
+    if (!response.ok) {
+        return null;
+    }
+
+    const data = await response.json();
+
+    if (
+        !data.sub ||
+        data.aud !== process.env.LINE_CHANNEL_ID ||
+        data.iss !== "https://access.line.me"
+    ) {
+        return null;
+    }
+
+    return {
+        LineUserID: data.sub
+    };
+}
+
+
 export async function register(req, res) {
     try {
         const {
@@ -12,19 +57,20 @@ export async function register(req, res) {
             HouseNo,
             Phone,
             Username,
-            Password
+            Password,
+            lineIdToken
         } = req.body;
 
         // 1. ตรวจสอบข้อมูลที่จำเป็น
         if (
             !CustomerCode ||
-            !HouseNo ||
             !Phone ||
             !Username ||
-            !Password
+            !Password ||
+            !lineIdToken
         ) {
             return res.status(400).json({
-                message: "กรุณากรอกข้อมูลให้ครบทุกช่อง"
+                message: "กรุณากรอกข้อมูลให้ครบถ้วนและเข้าสู่ระบบผ่าน LINE"
             });
         }
 
@@ -35,13 +81,15 @@ export async function register(req, res) {
         }
 
         const customerCode = String(CustomerCode).trim();
-        const houseNo = String(HouseNo).trim();
+        const houseNo = HouseNo
+            ? String(HouseNo).trim()
+            : null;
         const phone = String(Phone).trim();
         const username = String(Username).trim();
 
         if (
             customerCode.length > 20 ||
-            houseNo.length > 20 ||
+            (houseNo && houseNo.length > 20) ||
             phone.length > 20 ||
             username.length > 50
         ) {
@@ -50,7 +98,18 @@ export async function register(req, res) {
             });
         }
 
-        // 2. ค้นหาลูกบ้านจาก CustomerCode
+        // 2. ตรวจสอบ LINE ID Token กับ LINE Server
+        const lineIdentity = await verifyLineIdToken(lineIdToken);
+
+        if (!lineIdentity) {
+            return res.status(401).json({
+                message: "การยืนยันตัวตนผ่าน LINE ไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่"
+            });
+        }
+
+        const lineUserID = lineIdentity.LineUserID;
+
+        // 3. ค้นหาลูกบ้านจาก CustomerCode
         const [customers] = await pool.execute(
             `SELECT CustomerID, CustomerName, CustomerCode, Status
              FROM customers
@@ -59,7 +118,10 @@ export async function register(req, res) {
             [customerCode]
         );
 
-        if (customers.length === 0 || customers[0].Status !== "Active") {
+        if (
+            customers.length === 0 ||
+            customers[0].Status !== "Active"
+        ) {
             return res.status(400).json({
                 message: "ไม่พบรหัสลูกบ้าน หรือบัญชีลูกบ้านไม่พร้อมใช้งาน"
             });
@@ -67,7 +129,7 @@ export async function register(req, res) {
 
         const customer = customers[0];
 
-        // 3. ตรวจสอบว่าลูกบ้านมีบัญชีใช้งานแล้วหรือไม่
+        // 4. ตรวจสอบว่าลูกบ้านมีบัญชีแล้วหรือไม่
         const [existingUsers] = await pool.execute(
             `SELECT UserID
              FROM users
@@ -82,9 +144,9 @@ export async function register(req, res) {
             });
         }
 
-        // 4. ป้องกันคำขอซ้ำของลูกบ้าน
+        // 5. ตรวจสอบคำขอสมัครซ้ำของลูกบ้าน
         const [existingRequests] = await pool.execute(
-            `SELECT RequestID, Status
+            `SELECT RequestID
              FROM registration_requests
              WHERE CustomerID = ?
                AND Status IN ('Pending', 'Approved')
@@ -98,7 +160,37 @@ export async function register(req, res) {
             });
         }
 
-        // 5. ตรวจสอบชื่อผู้ใช้ซ้ำ
+        // 6. ตรวจสอบ LINE Account ว่าถูกใช้งานแล้วหรือไม่
+        const [existingLineUsers] = await pool.execute(
+            `SELECT UserID
+             FROM users
+             WHERE LineUserID = ?
+             LIMIT 1`,
+            [lineUserID]
+        );
+
+        if (existingLineUsers.length > 0) {
+            return res.status(409).json({
+                message: "LINE Account นี้ผูกกับบัญชีผู้ใช้อื่นแล้ว"
+            });
+        }
+
+        const [existingLineRequests] = await pool.execute(
+            `SELECT RequestID
+             FROM registration_requests
+             WHERE LineUserID = ?
+               AND Status IN ('Pending', 'Approved')
+             LIMIT 1`,
+            [lineUserID]
+        );
+
+        if (existingLineRequests.length > 0) {
+            return res.status(409).json({
+                message: "LINE Account นี้มีคำขอสมัครสมาชิกอยู่แล้ว"
+            });
+        }
+
+        // 7. ตรวจสอบ Username ซ้ำ
         const [existingUsername] = await pool.execute(
             `SELECT UserID
              FROM users
@@ -128,20 +220,32 @@ export async function register(req, res) {
             });
         }
 
-        // 6. แฮชรหัสผ่านก่อนบันทึก
-        const passwordHash = await bcrypt.hash(String(Password), 12);
+        // 8. เข้ารหัส Password
+        const passwordHash = await bcrypt.hash(
+            String(Password),
+            12
+        );
 
-        // 7. บันทึกคำขอ โดยยังไม่สร้างบัญชีใน users
+        // 9. บันทึกคำขอสมัครสมาชิก
         await pool.execute(
             `INSERT INTO registration_requests
-                (CustomerID, HouseNo, Phone, Username, PasswordHash, Status)
-             VALUES (?, ?, ?, ?, ?, 'Pending')`,
+                (
+                    CustomerID,
+                    HouseNo,
+                    Phone,
+                    Username,
+                    PasswordHash,
+                    LineUserID,
+                    Status
+                )
+             VALUES (?, ?, ?, ?, ?, ?, 'Pending')`,
             [
                 customer.CustomerID,
                 houseNo,
                 phone,
                 username,
-                passwordHash
+                passwordHash,
+                lineUserID
             ]
         );
 
@@ -282,7 +386,10 @@ export async function getPendingRequests(req, res) {
  * PATCH /api/auth/admin/registration-requests/:requestId/review
  * อนุมัติหรือปฏิเสธคำขอ โดย Admin เท่านั้น
  */
+
 export async function reviewRegistrationRequest(req, res) {
+    let connection;
+
     try {
         const requestId = Number(req.params.requestId);
         const { decision, remark } = req.body;
@@ -314,8 +421,39 @@ export async function reviewRegistrationRequest(req, res) {
             });
         }
 
-        // อัปเดตเฉพาะคำขอที่ยัง Pending
-        const [result] = await pool.execute(
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+
+        // ล็อกคำขอ ป้องกันการอนุมัติซ้ำ
+        const [requests] = await connection.execute(
+            `SELECT RequestID, CustomerID, Phone, HouseNo, Status
+             FROM registration_requests
+             WHERE RequestID = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [requestId]
+        );
+
+        if (requests.length === 0) {
+            await connection.rollback();
+
+            return res.status(404).json({
+                message: "ไม่พบคำขอสมัครสมาชิก"
+            });
+        }
+
+        const request = requests[0];
+
+        if (request.Status !== "Pending") {
+            await connection.rollback();
+
+            return res.status(409).json({
+                message: "คำขอนี้ได้รับการตรวจสอบไปแล้ว"
+            });
+        }
+
+        // อัปเดตสถานะคำขอ
+        const [updateResult] = await connection.execute(
             `UPDATE registration_requests
              SET Status = ?,
                  ReviewedBy = ?,
@@ -331,28 +469,51 @@ export async function reviewRegistrationRequest(req, res) {
             ]
         );
 
-        if (result.affectedRows === 0) {
-            return res.status(404).json({
-                message: "ไม่พบคำขอ หรือคำขอนี้ได้รับการตรวจสอบไปแล้ว"
-            });
+        if (updateResult.affectedRows !== 1) {
+            throw new Error("ไม่สามารถอัปเดตสถานะคำขอได้");
         }
+
+        // เมื่ออนุมัติ ให้อัปเดตเบอร์โทรศัพท์ใน Customers
+        if (decision === "Approved") {
+            await connection.execute(
+                `UPDATE customers
+                 SET Phone = ?,
+                     UpdatedAt = CURRENT_TIMESTAMP
+                 WHERE CustomerID = ?`,
+                [
+                    request.Phone,
+                    request.CustomerID
+                ]
+            );
+        }
+
+        await connection.commit();
 
         return res.json({
             message: decision === "Approved"
-                ? "อนุมัติคำขอแล้ว ขั้นต่อไปคือยืนยันเบอร์โทรศัพท์"
+                ? "อนุมัติคำขอแล้ว และบันทึกเบอร์โทรศัพท์ลูกบ้านเรียบร้อย"
                 : "ปฏิเสธคำขอสมัครสมาชิกแล้ว",
             RequestID: requestId,
             status: decision
         });
+
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
+
         console.error("Review registration request error:", error);
 
         return res.status(500).json({
             message: "ไม่สามารถตรวจสอบคำขอสมัครสมาชิกได้"
         });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 }
-
 
 /**
  * GET /api/auth/admin/registration-requests/:requestId
@@ -741,7 +902,8 @@ if (!process.env.JWT_SECRET) {
 
 /**
  * POST /api/auth/registration-requests/:requestId/complete
- * สร้างบัญชี Resident หลังคำขอได้รับอนุมัติและยืนยัน OTP แล้ว
+ * สร้างบัญชี Resident หลัง Admin อนุมัติ
+ * โดยยืนยันตัวตนผ่าน LINE ID Token
  */
 
 export async function completeRegistration(req, res) {
@@ -753,94 +915,57 @@ export async function completeRegistration(req, res) {
         });
     }
 
-    // ต้องใช้ Registration Token ที่ได้จากการยืนยัน OTP
-    const authHeader = req.headers.authorization;
+    // ตรวจสอบ LINE ID Token
+    const lineIdToken = req.body?.lineIdToken;
 
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return res.status(401).json({
-            message: "กรุณายืนยัน OTP ให้สำเร็จก่อนสร้างบัญชี"
-        });
-    }
-
-    const registrationToken = authHeader.slice(7).trim();
-
-    if (!registrationToken) {
-        return res.status(401).json({
-            message: "ไม่พบ Registration Token"
-        });
-    }
-
-    if (!process.env.JWT_SECRET) {
-        console.error("JWT_SECRET is not configured");
-
-        return res.status(500).json({
-            message: "ระบบยืนยันตัวตนยังไม่ได้ตั้งค่า"
-        });
-    }
-
-    let tokenPayload;
+    let lineIdentity;
 
     try {
-        tokenPayload = jwt.verify(
-            registrationToken,
-            process.env.JWT_SECRET,
-            {
-                algorithms: ["HS256"],
-                issuer: "smart-village"
-            }
-        );
+        lineIdentity = await verifyLineIdToken(lineIdToken);
     } catch (error) {
-        if (
-            error.name === "TokenExpiredError" ||
-            error.name === "JsonWebTokenError" ||
-            error.name === "NotBeforeError"
-        ) {
-            return res.status(401).json({
-                message: "Registration Token ไม่ถูกต้องหรือหมดอายุ กรุณาดำเนินการยืนยันตัวตนใหม่"
-            });
-        }
+        console.error("LINE verification error:", error);
 
-        console.error("Registration token verification error:", error);
-
-        return res.status(500).json({
-            message: "ไม่สามารถตรวจสอบ Registration Token ได้"
+        return res.status(502).json({
+            message: "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตน LINE ได้"
         });
     }
 
-    // Token ต้องเป็น Token สำหรับสร้างบัญชีเท่านั้น
-    // และต้องตรงกับ RequestID ที่ร้องขอ
-    if (
-        tokenPayload.purpose !== "registration-complete" ||
-        tokenPayload.sub !== String(requestId)
-    ) {
-        return res.status(403).json({
-            message: "Registration Token ไม่ตรงกับคำขอนี้"
+    if (!lineIdentity || !lineIdentity.LineUserID) {
+        return res.status(401).json({
+            message: "LINE ID Token ไม่ถูกต้อง กรุณาเข้าสู่ระบบ LINE ใหม่"
         });
     }
+
+    const lineUserID = lineIdentity.LineUserID;
 
     let connection;
-
-    // คงโค้ด Transaction เดิมไว้ต่อจากบรรทัดนี้
-
 
     try {
         connection = await pool.getConnection();
         await connection.beginTransaction();
 
-        // ล็อกคำขอระหว่างสร้างบัญชี ป้องกันการสร้างซ้ำพร้อมกัน
+        // ล็อกคำขอและตรวจสอบสถานะลูกบ้าน
         const [requests] = await connection.execute(
-            
-            `SELECT RequestID, CustomerID, Username, PasswordHash,
-                    Status, PhoneVerifiedAt, RegistrationTokenHash
-            FROM registration_requests
-            WHERE RequestID = ?
-            LIMIT 1
-            FOR UPDATE`,
+            `SELECT
+                r.RequestID,
+                r.CustomerID,
+                r.Username,
+                r.PasswordHash,
+                r.Status,
+                r.LineUserID,
+                c.Status AS CustomerStatus
+             FROM registration_requests r
+             INNER JOIN customers c
+                ON r.CustomerID = c.CustomerID
+             WHERE r.RequestID = ?
+             LIMIT 1
+             FOR UPDATE`,
             [requestId]
         );
 
         if (requests.length === 0) {
             await connection.rollback();
+
             return res.status(404).json({
                 message: "ไม่พบคำขอสมัครสมาชิก"
             });
@@ -848,90 +973,94 @@ export async function completeRegistration(req, res) {
 
         const request = requests[0];
 
-        
-        // ตรวจสอบว่า Token ที่ส่งมาตรงกับ Token ที่บันทึกไว้
-        const submittedTokenHash = crypto
-            .createHash("sha256")
-            .update(registrationToken)
-            .digest("hex");
+        // ต้องได้รับอนุมัติจาก Admin ก่อน
+        if (request.Status !== "Approved") {
+            await connection.rollback();
 
+            return res.status(409).json({
+                message: request.Status === "Completed"
+                    ? "คำขอนี้สร้างบัญชีแล้ว"
+                    : "คำขอสมัครสมาชิกยังไม่ได้รับอนุมัติ"
+            });
+        }
+
+        // ตรวจสอบว่าลูกบ้านยัง Active
+        if (request.CustomerStatus !== "Active") {
+            await connection.rollback();
+
+            return res.status(403).json({
+                message: "บัญชีลูกบ้านนี้ไม่สามารถสมัครสมาชิกได้"
+            });
+        }
+
+        // ตรวจสอบ LINE User ID ว่าตรงกับตอนยื่นคำขอ
         if (
-            !request.RegistrationTokenHash ||
-            submittedTokenHash !== request.RegistrationTokenHash
+            !request.LineUserID ||
+            request.LineUserID !== lineUserID
         ) {
             await connection.rollback();
 
-            return res.status(401).json({
-                message: "Registration Token ไม่ถูกต้องหรือถูกใช้ไปแล้ว"
+            return res.status(403).json({
+                message: "บัญชี LINE ไม่ตรงกับบัญชีที่ใช้สมัครสมาชิก"
             });
         }
 
-        if (request.Status === "Completed") {
-            await connection.rollback();
-            return res.status(409).json({
-                message: "คำขอนี้สร้างบัญชีแล้ว"
-            });
-        }
-
-        if (
-            request.Status !== "Approved" ||
-            !request.PhoneVerifiedAt
-        ) {
-            await connection.rollback();
-            return res.status(409).json({
-                message: "ต้องได้รับอนุมัติและยืนยันเบอร์โทรศัพท์ก่อน"
-            });
-        }
-
-        // ตรวจสอบว่าลูกบ้านมีบัญชีอยู่แล้วหรือไม่
+        // ตรวจสอบบัญชีซ้ำ
         const [existingUsers] = await connection.execute(
             `SELECT UserID
              FROM users
-             WHERE CustomerID = ? OR Username = ?
+             WHERE CustomerID = ?
+                OR Username = ?
+                OR LineUserID = ?
              LIMIT 1`,
-            [request.CustomerID, request.Username]
+            [
+                request.CustomerID,
+                request.Username,
+                lineUserID
+            ]
         );
 
         if (existingUsers.length > 0) {
             await connection.rollback();
+
             return res.status(409).json({
-                message: "พบบัญชีลูกบ้านหรือชื่อผู้ใช้นี้อยู่แล้ว กรุณาตรวจสอบข้อมูล"
+                message: "พบบัญชีลูกบ้าน ชื่อผู้ใช้ หรือบัญชี LINE นี้อยู่แล้ว"
             });
         }
 
-        // สร้างบัญชี โดยใช้ PasswordHash ที่แฮชไว้ตั้งแต่สมัคร
+        // สร้างบัญชี Resident พร้อมบันทึก LINE User ID
         const [userResult] = await connection.execute(
             `INSERT INTO users
-                (CustomerID, Username, PasswordHash, Role, Status)
-             VALUES (?, ?, ?, 'Resident', 'Active')`,
+                (CustomerID, Username, PasswordHash, LineUserID, Role, Status)
+             VALUES (?, ?, ?, ?, 'Resident', 'Active')`,
             [
                 request.CustomerID,
                 request.Username,
-                request.PasswordHash
+                request.PasswordHash,
+                lineUserID
             ]
         );
 
         // เปลี่ยนสถานะคำขอเป็น Completed
-        
         const [updateResult] = await connection.execute(
             `UPDATE registration_requests
-            SET Status = 'Completed',
-                RegistrationTokenHash = NULL,
-                UpdatedAt = UTC_TIMESTAMP()
-            WHERE RequestID = ?
-            AND Status = 'Approved'
-            AND PhoneVerifiedAt IS NOT NULL
-            AND RegistrationTokenHash = ?`,
+             SET Status = 'Completed',
+                 RegistrationTokenHash = NULL,
+                 OTPHash = NULL,
+                 OTPExpiresAt = NULL,
+                 UpdatedAt = UTC_TIMESTAMP()
+             WHERE RequestID = ?
+               AND Status = 'Approved'
+               AND LineUserID = ?`,
             [
                 requestId,
-                submittedTokenHash
+                lineUserID
             ]
         );
 
         if (updateResult.affectedRows !== 1) {
             throw new Error("ไม่สามารถอัปเดตสถานะคำขอได้");
         }
-
 
         await connection.commit();
 
@@ -949,10 +1078,9 @@ export async function completeRegistration(req, res) {
             await connection.rollback();
         }
 
-        // กรณีชน Unique Key จากการสร้างบัญชีซ้ำ
         if (error.code === "ER_DUP_ENTRY") {
             return res.status(409).json({
-                message: "บัญชีหรือชื่อผู้ใช้นี้มีอยู่แล้ว"
+                message: "บัญชีหรือบัญชี LINE นี้มีอยู่แล้ว"
             });
         }
 

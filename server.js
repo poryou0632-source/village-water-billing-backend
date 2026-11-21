@@ -14,7 +14,7 @@ import billingRoutes from "./src/routes/billingRoutes.js";
 import paymentRoutes from "./src/routes/paymentRoutes.js";
 import aiRoutes from "./src/routes/aiRoutes.js";
 import meterChangeRequestRoutes from "./src/routes/meterChangeRequestRoutes.js";
-
+import authRoutes from "./src/routes/authRoutes.js";
 // Middleware
 import {
     errorHandler,
@@ -63,7 +63,7 @@ app.use("/api/billing", billingRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/meter-change-requests", meterChangeRequestRoutes);
-
+app.use("/api/auth", authRoutes);
 // Error Handler
 app.use(notFoundHandler);
 app.use(errorHandler);

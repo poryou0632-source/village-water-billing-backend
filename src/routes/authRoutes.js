@@ -7,8 +7,6 @@ import {
     getPendingRequests,
     reviewRegistrationRequest,
     getRegistrationRequestById,
-    sendRegistrationOTP,
-    verifyRegistrationOTP,
     completeRegistration
 } from "../controllers/authController.js";
 
@@ -27,10 +25,10 @@ router.get("/health", (req, res) => {
     });
 });
 
-// สมัครสมาชิก
+// สมัครสมาชิกผ่าน LINE
 router.post("/register", register);
 
-// เข้าสู่ระบบ
+// เข้าสู่ระบบด้วย Username / Password
 router.post("/login", login);
 
 // Admin: ดูคำขอที่รอตรวจสอบ
@@ -41,7 +39,7 @@ router.get(
     getPendingRequests
 );
 
-// Admin: ดูรายละเอียดคำขอสมัครสมาชิก 1 รายการ
+// Admin: ดูรายละเอียดคำขอสมัครสมาชิก
 router.get(
     "/admin/registration-requests/:requestId",
     requireAuth,
@@ -57,25 +55,8 @@ router.patch(
     reviewRegistrationRequest
 );
 
-// ==========================================
-// ยืนยันเบอร์โทรศัพท์ด้วย OTP
-// ==========================================
-
-// ส่ง OTP
-router.post(
-    "/registration-requests/:requestId/send-otp",
-    sendRegistrationOTP
-);
-
-// ตรวจสอบ OTP
-router.post(
-    "/registration-requests/:requestId/verify-otp",
-    verifyRegistrationOTP
-);
-
-// ==========================================
-// สร้างบัญชีลูกบ้านหลังผ่านเงื่อนไข
-// ==========================================
+// สร้างบัญชีลูกบ้านหลัง Admin อนุมัติ
+// ตรวจสอบ LINE ID Token ภายใน Controller
 router.post(
     "/registration-requests/:requestId/complete",
     completeRegistration
