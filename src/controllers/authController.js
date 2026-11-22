@@ -1,8 +1,7 @@
-import crypto from "node:crypto";
+
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "../config/db.js";
-
 
 // ==========================================
 // ตรวจสอบ LINE ID Token กับ LINE Server
@@ -49,7 +48,10 @@ async function verifyLineIdToken(idToken) {
     };
 }
 
-
+// ==========================================
+// สมัครสมาชิกผ่าน LINE Login
+// POST /api/auth/register
+// ==========================================
 export async function register(req, res) {
     try {
         const {
@@ -61,7 +63,6 @@ export async function register(req, res) {
             lineIdToken
         } = req.body;
 
-        // 1. ตรวจสอบข้อมูลที่จำเป็น
         if (
             !CustomerCode ||
             !Phone ||
@@ -98,7 +99,7 @@ export async function register(req, res) {
             });
         }
 
-        // 2. ตรวจสอบ LINE ID Token กับ LINE Server
+        // ตรวจสอบ LINE ID Token
         const lineIdentity = await verifyLineIdToken(lineIdToken);
 
         if (!lineIdentity) {
@@ -109,7 +110,7 @@ export async function register(req, res) {
 
         const lineUserID = lineIdentity.LineUserID;
 
-        // 3. ค้นหาลูกบ้านจาก CustomerCode
+        // ค้นหาลูกบ้าน
         const [customers] = await pool.execute(
             `SELECT CustomerID, CustomerName, CustomerCode, Status
              FROM customers
@@ -129,7 +130,7 @@ export async function register(req, res) {
 
         const customer = customers[0];
 
-        // 4. ตรวจสอบว่าลูกบ้านมีบัญชีแล้วหรือไม่
+        // ตรวจสอบว่ามีบัญชีแล้วหรือไม่
         const [existingUsers] = await pool.execute(
             `SELECT UserID
              FROM users
@@ -144,7 +145,7 @@ export async function register(req, res) {
             });
         }
 
-        // 5. ตรวจสอบคำขอสมัครซ้ำของลูกบ้าน
+        // ตรวจสอบคำขอสมัครซ้ำ
         const [existingRequests] = await pool.execute(
             `SELECT RequestID
              FROM registration_requests
@@ -160,7 +161,7 @@ export async function register(req, res) {
             });
         }
 
-        // 6. ตรวจสอบ LINE Account ว่าถูกใช้งานแล้วหรือไม่
+        // ตรวจสอบ LINE ซ้ำใน Users
         const [existingLineUsers] = await pool.execute(
             `SELECT UserID
              FROM users
@@ -175,6 +176,7 @@ export async function register(req, res) {
             });
         }
 
+        // ตรวจสอบ LINE ซ้ำในคำขอ
         const [existingLineRequests] = await pool.execute(
             `SELECT RequestID
              FROM registration_requests
@@ -190,7 +192,7 @@ export async function register(req, res) {
             });
         }
 
-        // 7. ตรวจสอบ Username ซ้ำ
+        // ตรวจสอบ Username ซ้ำ
         const [existingUsername] = await pool.execute(
             `SELECT UserID
              FROM users
@@ -220,14 +222,14 @@ export async function register(req, res) {
             });
         }
 
-        // 8. เข้ารหัส Password
+        // เข้ารหัสรหัสผ่าน
         const passwordHash = await bcrypt.hash(
             String(Password),
             12
         );
 
-        // 9. บันทึกคำขอสมัครสมาชิก
-        await pool.execute(
+        // บันทึกคำขอสมัคร
+        const [result] = await pool.execute(
             `INSERT INTO registration_requests
                 (
                     CustomerID,
@@ -251,11 +253,18 @@ export async function register(req, res) {
 
         return res.status(201).json({
             message: "ส่งคำขอสมัครสมาชิกแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบ",
+            RequestID: result.insertId,
             status: "Pending"
         });
 
     } catch (error) {
         console.error("Registration error:", error);
+
+        if (error.code === "ER_DUP_ENTRY") {
+            return res.status(409).json({
+                message: "ข้อมูลสมัครสมาชิกซ้ำ กรุณาตรวจสอบอีกครั้ง"
+            });
+        }
 
         return res.status(500).json({
             message: "เกิดข้อผิดพลาดในการสมัครสมาชิก"
@@ -263,7 +272,10 @@ export async function register(req, res) {
     }
 }
 
+// ==========================================
+// เข้าสู่ระบบ Username / Password
 // POST /api/auth/login
+// ==========================================
 export async function login(req, res) {
     try {
         const { Username, Password } = req.body;
@@ -283,7 +295,13 @@ export async function login(req, res) {
         }
 
         const [users] = await pool.execute(
-            `SELECT UserID, CustomerID, Username, PasswordHash, Role, Status
+            `SELECT
+                UserID,
+                CustomerID,
+                Username,
+                PasswordHash,
+                Role,
+                Status
              FROM users
              WHERE Username = ?
              LIMIT 1`,
@@ -335,6 +353,7 @@ export async function login(req, res) {
                 Role: user.Role
             }
         });
+
     } catch (error) {
         console.error("Login error:", error);
 
@@ -344,11 +363,10 @@ export async function login(req, res) {
     }
 }
 
-
-/**
- * GET /api/auth/admin/registration-requests
- * แสดงรายการคำขอสมัครสมาชิกให้ Admin ตรวจสอบ
- */
+// ==========================================
+// รายการคำขอสมัครสมาชิกที่รออนุมัติ
+// GET /api/auth/admin/registration-requests
+// ==========================================
 export async function getPendingRequests(req, res) {
     try {
         const [requests] = await pool.execute(
@@ -373,6 +391,7 @@ export async function getPendingRequests(req, res) {
             count: requests.length,
             requests
         });
+
     } catch (error) {
         console.error("Get pending requests error:", error);
 
@@ -382,11 +401,11 @@ export async function getPendingRequests(req, res) {
     }
 }
 
-/**
- * PATCH /api/auth/admin/registration-requests/:requestId/review
- * อนุมัติหรือปฏิเสธคำขอ โดย Admin เท่านั้น
- */
-
+// ==========================================
+// อนุมัติ / ปฏิเสธคำขอสมัครสมาชิก
+// เมื่ออนุมัติจะสร้างบัญชี Resident ทันที
+// PATCH /api/auth/admin/registration-requests/:requestId/review
+// ==========================================
 export async function reviewRegistrationRequest(req, res) {
     let connection;
 
@@ -421,14 +440,31 @@ export async function reviewRegistrationRequest(req, res) {
             });
         }
 
+        if (!req.user?.UserID) {
+            return res.status(401).json({
+                message: "ไม่พบข้อมูลผู้ดูแลระบบ กรุณาเข้าสู่ระบบใหม่"
+            });
+        }
+
         connection = await pool.getConnection();
         await connection.beginTransaction();
 
-        // ล็อกคำขอ ป้องกันการอนุมัติซ้ำ
+        // ล็อกคำขอเพื่อป้องกันการอนุมัติซ้ำ
         const [requests] = await connection.execute(
-            `SELECT RequestID, CustomerID, Phone, HouseNo, Status
-             FROM registration_requests
-             WHERE RequestID = ?
+            `SELECT
+                r.RequestID,
+                r.CustomerID,
+                r.Phone,
+                r.HouseNo,
+                r.Username,
+                r.PasswordHash,
+                r.LineUserID,
+                r.Status,
+                c.Status AS CustomerStatus
+             FROM registration_requests r
+             INNER JOIN customers c
+                ON c.CustomerID = r.CustomerID
+             WHERE r.RequestID = ?
              LIMIT 1
              FOR UPDATE`,
             [requestId]
@@ -448,61 +484,185 @@ export async function reviewRegistrationRequest(req, res) {
             await connection.rollback();
 
             return res.status(409).json({
-                message: "คำขอนี้ได้รับการตรวจสอบไปแล้ว"
+                message: request.Status === "Completed"
+                    ? "คำขอนี้ได้รับอนุมัติและสร้างบัญชีแล้ว"
+                    : "คำขอนี้ได้รับการตรวจสอบไปแล้ว"
             });
         }
 
-        // อัปเดตสถานะคำขอ
+        const reviewRemark = remark?.trim() || null;
+
+        // ======================================
+        // กรณีปฏิเสธ
+        // ======================================
+        if (decision === "Rejected") {
+            const [result] = await connection.execute(
+                `UPDATE registration_requests
+                 SET Status = 'Rejected',
+                     ReviewedBy = ?,
+                     ReviewedAt = CURRENT_TIMESTAMP,
+                     ReviewRemark = ?,
+                     UpdatedAt = CURRENT_TIMESTAMP
+                 WHERE RequestID = ?
+                   AND Status = 'Pending'`,
+                [
+                    req.user.UserID,
+                    reviewRemark,
+                    requestId
+                ]
+            );
+
+            if (result.affectedRows !== 1) {
+                throw new Error("ไม่สามารถปฏิเสธคำขอได้");
+            }
+
+            await connection.commit();
+
+            return res.json({
+                message: "ปฏิเสธคำขอสมัครสมาชิกแล้ว",
+                RequestID: requestId,
+                status: "Rejected",
+                accountCreated: false
+            });
+        }
+
+        // ======================================
+        // กรณีอนุมัติ
+        // ======================================
+
+        // ตรวจสอบสถานะลูกบ้าน
+        if (request.CustomerStatus !== "Active") {
+            await connection.rollback();
+
+            return res.status(403).json({
+                message: "บัญชีลูกบ้านนี้ไม่สามารถสมัครสมาชิกได้ เนื่องจากไม่ได้อยู่ในสถานะ Active"
+            });
+        }
+
+        // ตรวจสอบข้อมูลที่จำเป็นก่อนสร้างบัญชี
+        if (
+            !request.Username ||
+            !request.PasswordHash ||
+            !request.LineUserID
+        ) {
+            await connection.rollback();
+
+            return res.status(400).json({
+                message: "ข้อมูลสมัครสมาชิกไม่ครบถ้วน ไม่สามารถสร้างบัญชีได้"
+            });
+        }
+
+        // ตรวจสอบบัญชีซ้ำทั้ง CustomerID, Username และ LineUserID
+        const [existingUsers] = await connection.execute(
+            `SELECT
+                UserID,
+                CustomerID,
+                Username,
+                LineUserID
+             FROM users
+             WHERE CustomerID = ?
+                OR Username = ?
+                OR LineUserID = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [
+                request.CustomerID,
+                request.Username,
+                request.LineUserID
+            ]
+        );
+
+        if (existingUsers.length > 0) {
+            await connection.rollback();
+
+            return res.status(409).json({
+                message: "พบข้อมูลลูกบ้าน ชื่อผู้ใช้ หรือ LINE นี้ถูกใช้งานแล้ว ไม่สามารถสร้างบัญชีซ้ำได้"
+            });
+        }
+
+        // สร้างบัญชี Resident
+        // ใช้ PasswordHash และ LineUserID จากคำขอที่ผ่าน LINE Login
+        const [userResult] = await connection.execute(
+            `INSERT INTO users
+                (
+                    CustomerID,
+                    Username,
+                    PasswordHash,
+                    LineUserID,
+                    Role,
+                    Status
+                )
+             VALUES (?, ?, ?, ?, 'Resident', 'Active')`,
+            [
+                request.CustomerID,
+                request.Username,
+                request.PasswordHash,
+                request.LineUserID
+            ]
+        );
+
+        // อัปเดตเบอร์โทรศัพท์ลูกบ้าน
+        await connection.execute(
+            `UPDATE customers
+             SET Phone = ?,
+                 UpdatedAt = CURRENT_TIMESTAMP
+             WHERE CustomerID = ?`,
+            [
+                request.Phone,
+                request.CustomerID
+            ]
+        );
+
+        // เปลี่ยนสถานะเป็น Completed หลังสร้างบัญชีสำเร็จ
         const [updateResult] = await connection.execute(
             `UPDATE registration_requests
-             SET Status = ?,
+             SET Status = 'Completed',
                  ReviewedBy = ?,
                  ReviewedAt = CURRENT_TIMESTAMP,
-                 ReviewRemark = ?
+                 ReviewRemark = ?,
+                 UpdatedAt = CURRENT_TIMESTAMP
              WHERE RequestID = ?
                AND Status = 'Pending'`,
             [
-                decision,
                 req.user.UserID,
-                remark?.trim() || null,
+                reviewRemark,
                 requestId
             ]
         );
 
         if (updateResult.affectedRows !== 1) {
-            throw new Error("ไม่สามารถอัปเดตสถานะคำขอได้");
+            throw new Error("ไม่สามารถเปลี่ยนสถานะคำขอเป็น Completed ได้");
         }
 
-        // เมื่ออนุมัติ ให้อัปเดตเบอร์โทรศัพท์ใน Customers
-        if (decision === "Approved") {
-            await connection.execute(
-                `UPDATE customers
-                 SET Phone = ?,
-                     UpdatedAt = CURRENT_TIMESTAMP
-                 WHERE CustomerID = ?`,
-                [
-                    request.Phone,
-                    request.CustomerID
-                ]
-            );
-        }
-
+        // ยืนยัน Transaction
         await connection.commit();
 
-        return res.json({
-            message: decision === "Approved"
-                ? "อนุมัติคำขอแล้ว และบันทึกเบอร์โทรศัพท์ลูกบ้านเรียบร้อย"
-                : "ปฏิเสธคำขอสมัครสมาชิกแล้ว",
+        return res.status(200).json({
+            message: "อนุมัติคำขอและสร้างบัญชีลูกบ้านสำเร็จ",
             RequestID: requestId,
-            status: decision
+            UserID: userResult.insertId,
+            Username: request.Username,
+            Role: "Resident",
+            status: "Completed",
+            accountCreated: true
         });
 
     } catch (error) {
         if (connection) {
-            await connection.rollback();
+            try {
+                await connection.rollback();
+            } catch (rollbackError) {
+                console.error("Registration review rollback error:", rollbackError);
+            }
         }
 
         console.error("Review registration request error:", error);
+
+        if (error.code === "ER_DUP_ENTRY") {
+            return res.status(409).json({
+                message: "ข้อมูลบัญชีซ้ำ กรุณาตรวจสอบ CustomerID, Username หรือ LINE Account"
+            });
+        }
 
         return res.status(500).json({
             message: "ไม่สามารถตรวจสอบคำขอสมัครสมาชิกได้"
@@ -515,15 +675,18 @@ export async function reviewRegistrationRequest(req, res) {
     }
 }
 
-/**
- * GET /api/auth/admin/registration-requests/:requestId
- * ดูรายละเอียดคำขอสมัครสมาชิก 1 รายการ เฉพาะ Admin
- */
+// ==========================================
+// ดูรายละเอียดคำขอสมัครสมาชิก
+// GET /api/auth/admin/registration-requests/:requestId
+// ==========================================
 export async function getRegistrationRequestById(req, res) {
     try {
         const requestId = Number(req.params.requestId);
 
-        if (!Number.isSafeInteger(requestId) || requestId <= 0) {
+        if (
+            !Number.isSafeInteger(requestId) ||
+            requestId <= 0
+        ) {
             return res.status(400).json({
                 message: "RequestID ไม่ถูกต้อง"
             });
@@ -542,7 +705,6 @@ export async function getRegistrationRequestById(req, res) {
                 r.ReviewedBy,
                 r.ReviewedAt,
                 r.ReviewRemark,
-                r.PhoneVerifiedAt,
                 r.CreatedAt,
                 r.UpdatedAt
              FROM registration_requests r
@@ -562,6 +724,7 @@ export async function getRegistrationRequestById(req, res) {
         return res.json({
             request: requests[0]
         });
+
     } catch (error) {
         console.error("Get registration request error:", error);
 
@@ -571,528 +734,13 @@ export async function getRegistrationRequestById(req, res) {
     }
 }
 
-
-/**
- * POST /api/auth/registration-requests/:requestId/send-otp
- * สร้าง OTP สำหรับคำขอที่ Admin อนุมัติแล้ว
- * โหมดพัฒนาเท่านั้น: ส่ง devOTP กลับเพื่อใช้ทดสอบ
- */
-export async function sendRegistrationOTP(req, res) {
-    try {
-        const requestId = Number(req.params.requestId);
-
-        if (!Number.isSafeInteger(requestId) || requestId <= 0) {
-            return res.status(400).json({
-                message: "RequestID ไม่ถูกต้อง"
-            });
-        }
-
-        const [requests] = await pool.execute(
-            `SELECT RequestID, Status, PhoneVerifiedAt, OTPSentAt
-             FROM registration_requests
-             WHERE RequestID = ?
-             LIMIT 1`,
-            [requestId]
-        );
-
-        if (requests.length === 0) {
-            return res.status(404).json({
-                message: "ไม่พบคำขอสมัครสมาชิก"
-            });
-        }
-
-        const request = requests[0];
-
-        if (request.Status !== "Approved") {
-            return res.status(409).json({
-                message: "ส่ง OTP ได้เฉพาะคำขอที่ได้รับอนุมัติแล้ว"
-            });
-        }
-
-        if (request.PhoneVerifiedAt) {
-            return res.status(409).json({
-                message: "เบอร์โทรศัพท์นี้ได้รับการยืนยันแล้ว"
-            });
-        }
-        
-        // เว้นระยะการส่ง OTP อย่างน้อย 60 วินาที
-        const [rateLimitRows] = await pool.execute(
-            `SELECT TIMESTAMPDIFF(
-                SECOND,
-                OTPSentAt,
-                UTC_TIMESTAMP()
-            ) AS SecondsSinceLastSent
-             FROM registration_requests
-             WHERE RequestID = ?
-             LIMIT 1`,
-            [requestId]
-        );
-
-        if (rateLimitRows.length === 0) {
-            return res.status(404).json({
-                message: "ไม่พบคำขอสมัครสมาชิก"
-            });
-        }
-
-        const secondsSinceLastSent =
-            rateLimitRows[0].SecondsSinceLastSent;
-
-        if (
-            secondsSinceLastSent !== null &&
-            Number(secondsSinceLastSent) < 60
-        ) {
-            return res.status(429).json({
-                message: "กรุณารอก่อนขอ OTP ใหม่",
-                retryAfterSeconds: Math.max(
-                    1,
-                    60 - Number(secondsSinceLastSent)
-                )
-            });
-        }
-
-
-        // สร้าง OTP ตัวเลข 6 หลัก
-        const otp = crypto
-            .randomInt(0, 1_000_000)
-            .toString()
-            .padStart(6, "0");
-
-        // เก็บเฉพาะค่าแฮช ไม่เก็บ OTP จริง
-        const otpHash = await bcrypt.hash(otp, 10);
-
-        const [result] = await pool.execute(
-            `UPDATE registration_requests
-             SET OTPHash = ?,
-                 OTPExpiresAt = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE),
-                 OTPAttempts = 0,
-                 OTPSentAt = UTC_TIMESTAMP()
-             WHERE RequestID = ?
-               AND Status = 'Approved'
-               AND PhoneVerifiedAt IS NULL`,
-            [otpHash, requestId]
-        );
-
-        if (result.affectedRows === 0) {
-            return res.status(409).json({
-                message: "ไม่สามารถสร้าง OTP ได้ กรุณาตรวจสอบสถานะคำขอ"
-            });
-        }
-
-        const response = {
-            message: "สร้าง OTP แล้ว รหัสมีอายุ 5 นาที",
-            RequestID: requestId,
-            expiresInSeconds: 300
-        };
-
-        // ใช้ทดสอบเฉพาะ Development เท่านั้น
-        // Production ต้องเชื่อม SMS Provider และห้ามคืน OTP ใน response
-        if (process.env.NODE_ENV !== "production") {
-            response.devOTP = otp;
-        }
-
-        return res.json(response);
-    } catch (error) {
-        console.error("Send registration OTP error:", error);
-
-        return res.status(500).json({
-            message: "ไม่สามารถสร้าง OTP ได้"
-        });
-    }
-}
-
-/**
- * POST /api/auth/registration-requests/:requestId/verify-otp
- * ตรวจสอบ OTP และบันทึก PhoneVerifiedAt
- * ยังไม่สร้างบัญชี Resident ในฟังก์ชันนี้
- */
-export async function verifyRegistrationOTP(req, res) {
-    try {
-        const requestId = Number(req.params.requestId);
-        const otp = String(req.body?.otp ?? "").trim();
-
-        if (!Number.isSafeInteger(requestId) || requestId <= 0) {
-            return res.status(400).json({
-                message: "RequestID ไม่ถูกต้อง"
-            });
-        }
-
-        if (!/^\d{6}$/.test(otp)) {
-            return res.status(400).json({
-                message: "กรุณากรอก OTP ตัวเลข 6 หลัก"
-            });
-        }
-
-        const [requests] = await pool.execute(
-            `SELECT
-                RequestID,
-                Status,
-                PhoneVerifiedAt,
-                OTPHash,
-                OTPExpiresAt,
-                OTPAttempts
-             FROM registration_requests
-             WHERE RequestID = ?
-             LIMIT 1`,
-            [requestId]
-        );
-
-        if (requests.length === 0) {
-            return res.status(404).json({
-                message: "ไม่พบคำขอสมัครสมาชิก"
-            });
-        }
-
-        const request = requests[0];
-
-        if (request.Status !== "Approved") {
-            return res.status(409).json({
-                message: "คำขอนี้ยังไม่ได้รับอนุมัติ"
-            });
-        }
-
-        if (request.PhoneVerifiedAt) {
-            return res.status(409).json({
-                message: "เบอร์โทรศัพท์นี้ได้รับการยืนยันแล้ว"
-            });
-        }
-
-        if (!request.OTPHash || !request.OTPExpiresAt) {
-            return res.status(400).json({
-                message: "กรุณาขอ OTP ก่อน"
-            });
-        }
-
-        const [expiryRows] = await pool.execute(
-    `SELECT OTPExpiresAt <= UTC_TIMESTAMP() AS IsExpired
-     FROM registration_requests
-     WHERE RequestID = ?
-     LIMIT 1`,
-    [requestId]
-);
-
-if (
-    expiryRows.length === 0 ||
-    Number(expiryRows[0].IsExpired) === 1
-) {
-    await pool.execute(
-        `UPDATE registration_requests
-         SET OTPHash = NULL,
-             OTPExpiresAt = NULL,
-             OTPAttempts = 0
-         WHERE RequestID = ?
-           AND PhoneVerifiedAt IS NULL`,
-        [requestId]
-    );
-
-    return res.status(400).json({
-        message: "OTP หมดอายุแล้ว กรุณาขอรหัสใหม่"
-    });
-}
-
-        if (Number(request.OTPAttempts) >= 5) {
-            return res.status(429).json({
-                message: "กรอก OTP ผิดครบจำนวนที่กำหนดแล้ว กรุณาขอรหัสใหม่"
-            });
-        }
-
-
-        const matches = await bcrypt.compare(
-            otp,
-            request.OTPHash
-        );
-
-        if (!matches) {
-            const [attemptResult] = await pool.execute(
-                `UPDATE registration_requests
-                 SET OTPAttempts = OTPAttempts + 1
-                 WHERE RequestID = ?
-                   AND Status = 'Approved'
-                   AND PhoneVerifiedAt IS NULL
-                   AND OTPAttempts < 5`,
-                [requestId]
-            );
-
-            if (attemptResult.affectedRows === 0) {
-                return res.status(429).json({
-                    message: "กรอก OTP ผิดครบจำนวนที่กำหนดแล้ว"
-                });
-            }
-
-            return res.status(400).json({
-                message: "OTP ไม่ถูกต้อง",
-                attemptsRemaining: Math.max(
-                    0,
-                    4 - Number(request.OTPAttempts)
-                )
-            });
-        }
-        
-if (!process.env.JWT_SECRET) {
-    console.error("JWT_SECRET is not configured");
-
-    return res.status(500).json({
-        message: "ระบบยืนยันตัวตนยังไม่ได้ตั้งค่า"
-    });
-}
-
-    
-        // สร้าง Registration Token สำหรับคำขอนี้
-        const registrationToken = jwt.sign(
-            {
-                sub: String(requestId),
-                purpose: "registration-complete"
-            },
-            process.env.JWT_SECRET,
-            {
-                expiresIn: "24h",
-                issuer: "smart-village",
-                algorithm: "HS256"
-            }
-        );
-
-        // เก็บเฉพาะ SHA-256 Hash ของ Token
-        const registrationTokenHash = crypto
-            .createHash("sha256")
-            .update(registrationToken)
-            .digest("hex");
-
-        // ยืนยัน OTP และบันทึก Hash ของ Token ในคำสั่งเดียวกัน
-        const [updateResult] = await pool.execute(
-            `UPDATE registration_requests
-             SET PhoneVerifiedAt = UTC_TIMESTAMP(),
-                 OTPHash = NULL,
-                 OTPExpiresAt = NULL,
-                 OTPAttempts = 0,
-                 RegistrationTokenHash = ?
-             WHERE RequestID = ?
-               AND Status = 'Approved'
-               AND PhoneVerifiedAt IS NULL
-               AND OTPHash = ?
-               AND OTPExpiresAt > UTC_TIMESTAMP()`,
-            [
-                registrationTokenHash,
-                requestId,
-                request.OTPHash
-            ]
-        );
-
-        if (updateResult.affectedRows !== 1) {
-            return res.status(409).json({
-                message: "สถานะคำขอเปลี่ยนแปลงแล้ว กรุณาตรวจสอบอีกครั้ง"
-            });
-        }
-
-        return res.json({
-            message: "ยืนยันเบอร์โทรศัพท์สำเร็จ",
-            RequestID: requestId,
-            phoneVerified: true,
-            accountCreated: false,
-            registrationToken
-        });
-
-    } catch (error) {
-        console.error("Verify registration OTP error:", error);
-
-        return res.status(500).json({
-            message: "ไม่สามารถตรวจสอบ OTP ได้"
-        });
-    }
-}
-
-
-/**
- * POST /api/auth/registration-requests/:requestId/complete
- * สร้างบัญชี Resident หลัง Admin อนุมัติ
- * โดยยืนยันตัวตนผ่าน LINE ID Token
- */
-
+// ==========================================
+// API เดิมสำหรับ Complete Registration
+// ไม่ใช้แล้ว เนื่องจากสร้างบัญชีตอน Admin อนุมัติ
+// เก็บ export ไว้เพื่อไม่ให้ authRoutes.js import error
+// ==========================================
 export async function completeRegistration(req, res) {
-    const requestId = Number(req.params.requestId);
-
-    if (!Number.isSafeInteger(requestId) || requestId <= 0) {
-        return res.status(400).json({
-            message: "RequestID ไม่ถูกต้อง"
-        });
-    }
-
-    // ตรวจสอบ LINE ID Token
-    const lineIdToken = req.body?.lineIdToken;
-
-    let lineIdentity;
-
-    try {
-        lineIdentity = await verifyLineIdToken(lineIdToken);
-    } catch (error) {
-        console.error("LINE verification error:", error);
-
-        return res.status(502).json({
-            message: "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตน LINE ได้"
-        });
-    }
-
-    if (!lineIdentity || !lineIdentity.LineUserID) {
-        return res.status(401).json({
-            message: "LINE ID Token ไม่ถูกต้อง กรุณาเข้าสู่ระบบ LINE ใหม่"
-        });
-    }
-
-    const lineUserID = lineIdentity.LineUserID;
-
-    let connection;
-
-    try {
-        connection = await pool.getConnection();
-        await connection.beginTransaction();
-
-        // ล็อกคำขอและตรวจสอบสถานะลูกบ้าน
-        const [requests] = await connection.execute(
-            `SELECT
-                r.RequestID,
-                r.CustomerID,
-                r.Username,
-                r.PasswordHash,
-                r.Status,
-                r.LineUserID,
-                c.Status AS CustomerStatus
-             FROM registration_requests r
-             INNER JOIN customers c
-                ON r.CustomerID = c.CustomerID
-             WHERE r.RequestID = ?
-             LIMIT 1
-             FOR UPDATE`,
-            [requestId]
-        );
-
-        if (requests.length === 0) {
-            await connection.rollback();
-
-            return res.status(404).json({
-                message: "ไม่พบคำขอสมัครสมาชิก"
-            });
-        }
-
-        const request = requests[0];
-
-        // ต้องได้รับอนุมัติจาก Admin ก่อน
-        if (request.Status !== "Approved") {
-            await connection.rollback();
-
-            return res.status(409).json({
-                message: request.Status === "Completed"
-                    ? "คำขอนี้สร้างบัญชีแล้ว"
-                    : "คำขอสมัครสมาชิกยังไม่ได้รับอนุมัติ"
-            });
-        }
-
-        // ตรวจสอบว่าลูกบ้านยัง Active
-        if (request.CustomerStatus !== "Active") {
-            await connection.rollback();
-
-            return res.status(403).json({
-                message: "บัญชีลูกบ้านนี้ไม่สามารถสมัครสมาชิกได้"
-            });
-        }
-
-        // ตรวจสอบ LINE User ID ว่าตรงกับตอนยื่นคำขอ
-        if (
-            !request.LineUserID ||
-            request.LineUserID !== lineUserID
-        ) {
-            await connection.rollback();
-
-            return res.status(403).json({
-                message: "บัญชี LINE ไม่ตรงกับบัญชีที่ใช้สมัครสมาชิก"
-            });
-        }
-
-        // ตรวจสอบบัญชีซ้ำ
-        const [existingUsers] = await connection.execute(
-            `SELECT UserID
-             FROM users
-             WHERE CustomerID = ?
-                OR Username = ?
-                OR LineUserID = ?
-             LIMIT 1`,
-            [
-                request.CustomerID,
-                request.Username,
-                lineUserID
-            ]
-        );
-
-        if (existingUsers.length > 0) {
-            await connection.rollback();
-
-            return res.status(409).json({
-                message: "พบบัญชีลูกบ้าน ชื่อผู้ใช้ หรือบัญชี LINE นี้อยู่แล้ว"
-            });
-        }
-
-        // สร้างบัญชี Resident พร้อมบันทึก LINE User ID
-        const [userResult] = await connection.execute(
-            `INSERT INTO users
-                (CustomerID, Username, PasswordHash, LineUserID, Role, Status)
-             VALUES (?, ?, ?, ?, 'Resident', 'Active')`,
-            [
-                request.CustomerID,
-                request.Username,
-                request.PasswordHash,
-                lineUserID
-            ]
-        );
-
-        // เปลี่ยนสถานะคำขอเป็น Completed
-        const [updateResult] = await connection.execute(
-            `UPDATE registration_requests
-             SET Status = 'Completed',
-                 RegistrationTokenHash = NULL,
-                 OTPHash = NULL,
-                 OTPExpiresAt = NULL,
-                 UpdatedAt = UTC_TIMESTAMP()
-             WHERE RequestID = ?
-               AND Status = 'Approved'
-               AND LineUserID = ?`,
-            [
-                requestId,
-                lineUserID
-            ]
-        );
-
-        if (updateResult.affectedRows !== 1) {
-            throw new Error("ไม่สามารถอัปเดตสถานะคำขอได้");
-        }
-
-        await connection.commit();
-
-        return res.status(201).json({
-            message: "สร้างบัญชีลูกบ้านสำเร็จ",
-            RequestID: requestId,
-            UserID: userResult.insertId,
-            Username: request.Username,
-            Role: "Resident",
-            accountCreated: true
-        });
-
-    } catch (error) {
-        if (connection) {
-            await connection.rollback();
-        }
-
-        if (error.code === "ER_DUP_ENTRY") {
-            return res.status(409).json({
-                message: "บัญชีหรือบัญชี LINE นี้มีอยู่แล้ว"
-            });
-        }
-
-        console.error("Complete registration error:", error);
-
-        return res.status(500).json({
-            message: "ไม่สามารถสร้างบัญชีลูกบ้านได้"
-        });
-
-    } finally {
-        if (connection) {
-            connection.release();
-        }
-    }
+    return res.status(410).json({
+        message: "ขั้นตอนนี้ถูกยกเลิกแล้ว ระบบจะสร้างบัญชีให้อัตโนมัติเมื่อ Admin อนุมัติคำขอ"
+    });
 }

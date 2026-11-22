@@ -6,8 +6,7 @@ import {
     login,
     getPendingRequests,
     reviewRegistrationRequest,
-    getRegistrationRequestById,
-    completeRegistration
+    getRegistrationRequestById
 } from "../controllers/authController.js";
 
 import {
@@ -17,7 +16,9 @@ import {
 
 const router = express.Router();
 
-// ทดสอบ Authentication API
+// ========================================
+// AUTH HEALTH CHECK
+// ========================================
 router.get("/health", (req, res) => {
     res.json({
         status: "ok",
@@ -25,13 +26,21 @@ router.get("/health", (req, res) => {
     });
 });
 
+// ========================================
+// RESIDENT AUTHENTICATION
+// ========================================
+
 // สมัครสมาชิกผ่าน LINE
 router.post("/register", register);
 
 // เข้าสู่ระบบด้วย Username / Password
 router.post("/login", login);
 
-// Admin: ดูคำขอที่รอตรวจสอบ
+// ========================================
+// ADMIN: REGISTRATION MANAGEMENT
+// ========================================
+
+// ดูรายการคำขอสมัครสมาชิกที่รอตรวจสอบ
 router.get(
     "/admin/registration-requests",
     requireAuth,
@@ -39,7 +48,7 @@ router.get(
     getPendingRequests
 );
 
-// Admin: ดูรายละเอียดคำขอสมัครสมาชิก
+// ดูรายละเอียดคำขอสมัครสมาชิก
 router.get(
     "/admin/registration-requests/:requestId",
     requireAuth,
@@ -47,19 +56,13 @@ router.get(
     getRegistrationRequestById
 );
 
-// Admin: อนุมัติหรือปฏิเสธคำขอ
+// อนุมัติหรือปฏิเสธคำขอสมัครสมาชิก
+// เมื่ออนุมัติ Backend จะสร้างบัญชีลูกบ้านทันที
 router.patch(
     "/admin/registration-requests/:requestId/review",
     requireAuth,
     requireAdmin,
     reviewRegistrationRequest
-);
-
-// สร้างบัญชีลูกบ้านหลัง Admin อนุมัติ
-// ตรวจสอบ LINE ID Token ภายใน Controller
-router.post(
-    "/registration-requests/:requestId/complete",
-    completeRegistration
 );
 
 export default router;
