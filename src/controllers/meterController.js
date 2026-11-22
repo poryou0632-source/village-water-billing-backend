@@ -1,8 +1,9 @@
+
 import { pool } from "../config/db.js";
 
 const VALID_STATUSES = [
     "Pending",
-    "Verified",
+    "Confirmed",
     "Rejected",
     "Historical"
 ];
@@ -79,14 +80,14 @@ async function getReadingWithCustomer(connection, readingID) {
     return rows[0] ?? null;
 }
 
-async function findPreviousVerifiedReading(connection, meterID, readingMonth) {
+async function findPreviousConfirmedReading(connection, meterID, readingMonth) {
     const [rows] = await connection.query(
         `
         SELECT CurrentReading
         FROM meter_readings
         WHERE MeterID = ?
             AND ReadingMonth < ?
-            AND Status = 'Verified'
+            AND Status = 'Confirmed'
             AND CurrentReading IS NOT NULL
         ORDER BY ReadingMonth DESC
         LIMIT 1
@@ -194,7 +195,7 @@ export async function createMeterReadingDraft(req, res, next) {
             });
         }
 
-        const previousReading = await findPreviousVerifiedReading(
+        const previousReading = await findPreviousConfirmedReading(
             connection,
             meterID,
             readingMonth
@@ -283,7 +284,7 @@ export async function createMeterReading(req, res, next) {
             req.body.PreviousReading !== null &&
             req.body.PreviousReading !== ""
                 ? Number(req.body.PreviousReading)
-                : await findPreviousVerifiedReading(
+                : await findPreviousConfirmedReading(
                     connection,
                     meterID,
                     readingMonth
@@ -364,6 +365,7 @@ export async function updateMeterReading(req, res, next) {
         }
 
         const previousReading = rows[0].PreviousReading;
+
         const usageUnit =
             previousReading === null
                 ? null
@@ -376,7 +378,7 @@ export async function updateMeterReading(req, res, next) {
                 CurrentReading = ?,
                 UsageUnit = ?,
                 ReadingDate = IFNULL(ReadingDate, NOW()),
-                Status = 'Verified',
+                Status = 'Confirmed',
                 VerifiedAt = NOW()
             WHERE ReadingID = ?
             `,

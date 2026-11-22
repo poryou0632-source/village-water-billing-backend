@@ -1,10 +1,25 @@
+
 // server.js — Express entry point
 
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 
+dotenv.config();
+
+// Database
 import { testConnection } from "./src/config/db.js";
+
+// Middleware
+import {
+    requireAuth,
+    requireRole
+} from "./src/middleware/authMiddleware.js";
+
+import {
+    errorHandler,
+    notFoundHandler
+} from "./src/middleware/errorHandler.js";
 
 // Routes
 import customerRoutes from "./src/routes/customerRoutes.js";
@@ -15,22 +30,20 @@ import paymentRoutes from "./src/routes/paymentRoutes.js";
 import aiRoutes from "./src/routes/aiRoutes.js";
 import meterChangeRequestRoutes from "./src/routes/meterChangeRequestRoutes.js";
 import authRoutes from "./src/routes/authRoutes.js";
-// Middleware
-import {
-    errorHandler,
-    notFoundHandler
-} from "./src/middleware/errorHandler.js";
+import residentRoutes from "./src/routes/residentRoutes.js";
 
-dotenv.config();
-
+// Initialize Express
 const app = express();
 const PORT = process.env.PORT || 5001;
 
-const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
+// CORS Configuration
+const allowedOrigins = (
+    process.env.CORS_ORIGIN || "http://localhost:5173"
+)
     .split(",")
     .map(origin => origin.trim());
 
-// Middleware
+// Global Middleware
 app.use(cors({
     origin: allowedOrigins
 }));
@@ -46,7 +59,10 @@ app.get("/api/health", async (req, res) => {
             status: "ok",
             database: "connected"
         });
+
     } catch (err) {
+        console.error("Health Check Error:", err);
+
         res.status(500).json({
             status: "error",
             database: "disconnected",
@@ -55,34 +71,72 @@ app.get("/api/health", async (req, res) => {
     }
 });
 
-// API Routes
-app.use("/api/customers", customerRoutes);
-app.use("/api/meter-readings", meterRoutes);
-app.use("/api/meter-workspace", meterWorkspaceRoutes);
-app.use("/api/billing", billingRoutes);
-app.use("/api/payments", paymentRoutes);
-app.use("/api/ai", aiRoutes);
-app.use("/api/meter-change-requests", meterChangeRequestRoutes);
+// ========================================
+// API ROUTES
+// ========================================
+
+// Authentication
 app.use("/api/auth", authRoutes);
-// Error Handler
+
+// Resident API
+// เฉพาะผู้ใช้ที่ Login และมี Role = Resident เท่านั้น
+app.use(
+    "/api/resident",
+    requireAuth,
+    requireRole("Resident"),
+    residentRoutes
+);
+
+// Customer Management
+app.use("/api/customers", customerRoutes);
+
+// Meter Reading
+app.use("/api/meter-readings", meterRoutes);
+
+// Meter Workspace
+app.use("/api/meter-workspace", meterWorkspaceRoutes);
+
+// Billing Management
+app.use("/api/billing", billingRoutes);
+
+// Payment Management
+app.use("/api/payments", paymentRoutes);
+
+// AI / OCR
+app.use("/api/ai", aiRoutes);
+
+// Meter Change Requests
+app.use(
+    "/api/meter-change-requests",
+    meterChangeRequestRoutes
+);
+
+// ========================================
+// ERROR HANDLING
+// ========================================
+
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// Start Server
+// ========================================
+// START SERVER
+// ========================================
+
 app.listen(PORT, async () => {
     console.log(
-        `✅ Village Water Billing API running at http://localhost:${PORT}`
+        `Village Water Billing API running at http://localhost:${PORT}`
     );
 
     try {
         await testConnection();
 
         console.log(
-            "✅ Connected to TiDB Cloud successfully."
+            "Connected to TiDB Cloud successfully."
         );
+
     } catch (err) {
         console.error(
-            "❌ Could not connect to TiDB Cloud:",
+            "Could not connect to TiDB Cloud:",
             err.message
         );
     }

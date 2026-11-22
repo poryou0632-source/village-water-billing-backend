@@ -1,6 +1,5 @@
 
 import { uploadMeterImageToGoogleDrive } from "../services/googleDriveService.js";
-
 import { pool } from "../config/db.js";
 import { runPythonMeterOCR } from "../services/pythonOcrService.js";
 import fs from "fs/promises";
@@ -16,6 +15,177 @@ const METER_IMAGE_DIR = path.resolve(
     "uploads",
     "meter-readings"
 );
+
+const MAX_OCR_ATTEMPTS = 3;
+
+// ============================================================
+// OCR QUOTA
+// ============================================================
+
+/**
+ * ตรวจสอบและจองโควตา OCR แบบ Atomic
+ *
+ * - จำกัดสูงสุด 3 ครั้งต่อ ReadingID
+ * - ใช้ Transaction และ SELECT FOR UPDATE
+ * - ป้องกันการเรียก OCR พร้อมกันจนเกินโควตา
+ * - ไม่อ้างอิงประวัติ meter_reading_attempts เดิม
+ * - เมื่อจองสำเร็จแล้ว แม้ OCR ล้มเหลวก็ยังนับ 1 ครั้ง
+ */
+async function reserveMeterOCRQuota(readingId) {
+    const connection = await pool.getConnection();
+
+    try {
+        await connection.beginTransaction();
+
+        // สร้างแถวโควตาหากยังไม่มี
+        await connection.query(
+            `
+            INSERT IGNORE INTO meter_ocr_quotas
+                (ReadingID, AttemptCount)
+            VALUES (?, 0)
+            `,
+            [readingId]
+        );
+
+        // ล็อกแถวระหว่างตรวจสอบและเพิ่มจำนวนครั้ง
+        const [rows] = await connection.query(
+            `
+            SELECT AttemptCount
+            FROM meter_ocr_quotas
+            WHERE ReadingID = ?
+            FOR UPDATE
+            `,
+            [readingId]
+        );
+
+        const attemptCount = Number(
+            rows[0]?.AttemptCount ?? 0
+        );
+
+        // ใช้สิทธิ์ครบแล้ว
+        if (attemptCount >= MAX_OCR_ATTEMPTS) {
+            await connection.rollback();
+
+            return {
+                allowed: false,
+                readingId,
+                attemptCount,
+                maxAttempts: MAX_OCR_ATTEMPTS,
+                remainingAttempts: 0,
+                canManualEntry: true
+            };
+        }
+
+        // เพิ่มจำนวนครั้งที่ใช้
+        const nextAttemptCount = attemptCount + 1;
+
+        await connection.query(
+            `
+            UPDATE meter_ocr_quotas
+            SET
+                AttemptCount = ?,
+                LastAttemptAt = NOW()
+            WHERE ReadingID = ?
+            `,
+            [nextAttemptCount, readingId]
+        );
+
+        await connection.commit();
+
+        return {
+            allowed: true,
+            readingId,
+            attemptCount: nextAttemptCount,
+            maxAttempts: MAX_OCR_ATTEMPTS,
+            remainingAttempts:
+                MAX_OCR_ATTEMPTS - nextAttemptCount,
+            canManualEntry: false
+        };
+
+    } catch (error) {
+        try {
+            await connection.rollback();
+        } catch (rollbackError) {
+            console.error(
+                "OCR quota rollback error:",
+                rollbackError
+            );
+        }
+
+        throw error;
+
+    } finally {
+        connection.release();
+    }
+}
+
+/**
+ * อ่านสถานะโควตา OCR
+ *
+ * หากยังไม่มีแถวใน meter_ocr_quotas
+ * ให้ถือว่าใช้ไป 0 ครั้ง
+ */
+export async function getMeterOCRQuota(req, res, next) {
+    try {
+        const readingId = Number(req.params.readingId);
+
+        if (
+            !Number.isInteger(readingId) ||
+            readingId <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "ReadingID ไม่ถูกต้อง"
+            });
+        }
+
+        // ตรวจสอบว่า ReadingID มีอยู่จริง
+        // และอ่านโควตาถ้ามี
+        const [rows] = await pool.query(
+            `
+            SELECT
+                mr.ReadingID,
+                COALESCE(q.AttemptCount, 0) AS AttemptCount
+            FROM meter_readings mr
+            LEFT JOIN meter_ocr_quotas q
+                ON q.ReadingID = mr.ReadingID
+            WHERE mr.ReadingID = ?
+            LIMIT 1
+            `,
+            [readingId]
+        );
+
+        if (!rows.length) {
+            return res.status(404).json({
+                success: false,
+                message: "ไม่พบรายการจดมิเตอร์นี้"
+            });
+        }
+
+        const attemptCount = Number(
+            rows[0].AttemptCount ?? 0
+        );
+
+        return res.json({
+            success: true,
+            data: {
+                readingId: Number(rows[0].ReadingID),
+                attemptCount,
+                maxAttempts: MAX_OCR_ATTEMPTS,
+                remainingAttempts: Math.max(
+                    0,
+                    MAX_OCR_ATTEMPTS - attemptCount
+                ),
+                canManualEntry:
+                    attemptCount >= MAX_OCR_ATTEMPTS
+            }
+        });
+
+    } catch (error) {
+        return next(error);
+    }
+}
+
 // ============================================================
 // ตรวจสอบ Duplicate Attempt
 // ============================================================
@@ -111,7 +281,10 @@ export async function detectMeterReading(req, res, next) {
         // ----------------------------------------------------
         // 2. ตรวจสอบ ReadingID
         // ----------------------------------------------------
-        const readingId = req.body?.ReadingID ?? req.body?.readingId;
+
+        const readingId =
+            req.body?.ReadingID ?? req.body?.readingId;
+
         const normalizedReadingId = Number(readingId);
 
         console.log("ReadingID received:", readingId);
@@ -184,7 +357,47 @@ export async function detectMeterReading(req, res, next) {
         });
 
         // ----------------------------------------------------
-        // 4. สร้าง Temporary Folder สำหรับ OCR
+        // 4. ตรวจสอบและจองโควตา OCR ก่อนเริ่มประมวลผล
+        // ----------------------------------------------------
+        //
+        // นับเฉพาะคำขอใหม่หลังเปิดใช้ระบบโควตา
+        // ประวัติ meter_reading_attempts เดิมไม่ถูกนำมาหักโควตา
+        //
+        // เมื่อจองสำเร็จแล้ว แม้ Python OCR ล้มเหลว
+        // ก็ถือว่าใช้สิทธิ์ไปแล้ว 1 ครั้ง
+        //
+        // ----------------------------------------------------
+
+        const quota = await reserveMeterOCRQuota(
+            normalizedReadingId
+        );
+
+        // หากใช้ครบ 3 ครั้ง ไม่อนุญาตให้เรียก OCR อีก
+        if (!quota.allowed) {
+            console.warn(
+                "OCR quota exhausted:",
+                quota
+            );
+
+            return res.status(429).json({
+                success: false,
+                code: "OCR_ATTEMPTS_EXHAUSTED",
+                message:
+                    "ใช้สิทธิ์ OCR ครบ 3 ครั้งแล้ว กรุณากรอกเลขมิเตอร์ด้วยตนเอง",
+                data: {
+                    readingId: quota.readingId,
+                    attemptCount: quota.attemptCount,
+                    maxAttempts: quota.maxAttempts,
+                    remainingAttempts: quota.remainingAttempts,
+                    canManualEntry: quota.canManualEntry
+                }
+            });
+        }
+
+        console.log("OCR quota reserved:", quota);
+
+        // ----------------------------------------------------
+        // 5. สร้าง Temporary Folder สำหรับ OCR
         // ----------------------------------------------------
 
         console.log("Creating temporary OCR folder...");
@@ -206,7 +419,7 @@ export async function detectMeterReading(req, res, next) {
         console.log("OCR image saved:", imagePath);
 
         // ----------------------------------------------------
-        // 5. เรียก Python OCR
+        // 6. เรียก Python OCR
         // ----------------------------------------------------
 
         console.log("Calling Python OCR...");
@@ -216,7 +429,7 @@ export async function detectMeterReading(req, res, next) {
         console.log("Python OCR returned:", result);
 
         // ----------------------------------------------------
-        // 6. เตรียมค่าที่จะบันทึกลงฐานข้อมูล
+        // 7. เตรียมค่าที่จะบันทึกลงฐานข้อมูล
         // ----------------------------------------------------
 
         const ocrValue =
@@ -268,7 +481,7 @@ export async function detectMeterReading(req, res, next) {
         }
 
         // ----------------------------------------------------
-        // 7. เตรียมโฟลเดอร์เก็บรูปจริง
+        // 8. เตรียมโฟลเดอร์เก็บรูปจริง
         // ----------------------------------------------------
 
         await fs.mkdir(
@@ -277,7 +490,7 @@ export async function detectMeterReading(req, res, next) {
         );
 
         // ----------------------------------------------------
-        // 8. บันทึก Attempt ลง TiDB
+        // 9. บันทึก Attempt ลง TiDB
         // รองรับ Retry เมื่อ AttemptNo ซ้ำ
         // ----------------------------------------------------
 
@@ -328,7 +541,7 @@ export async function detectMeterReading(req, res, next) {
                 AIStatus: aiStatus,
                 IsSelected: 0
             });
-          
+
             try {
                 const [insertResult] = await pool.query(
                     `
@@ -363,29 +576,44 @@ export async function detectMeterReading(req, res, next) {
                     AttemptNo: attemptNo
                 });
 
+                // --------------------------------------------
                 // อัปโหลดรูปต้นฉบับไป Google Drive
-                
-                try {
-                    console.log("ReadingMonth before Google Drive upload:", {
-                        value: readingInfo.ReadingMonth,
-                        type: typeof readingInfo.ReadingMonth,
-                        isDate: readingInfo.ReadingMonth instanceof Date
-                    });
+                // --------------------------------------------
 
-                    const driveResult = await uploadMeterImageToGoogleDrive({
-                        imageBuffer: req.file.buffer,
-                        fileName: path.basename(savedImagePath),
-                        mimeType: req.file.mimetype,
-                        readingId: normalizedReadingId,
-                        attemptNo,
-                        readingMonth: String(readingInfo.ReadingMonth || ""),
-                        customerName: String(readingInfo.CustomerName || "ไม่ทราบชื่อลูกบ้าน"),
-                        customerCode: String(readingInfo.CustomerCode || ""),
-                        houseNo: String(readingInfo.HouseNo || "")
-                    });
+                try {
+                    console.log(
+                        "ReadingMonth before Google Drive upload:",
+                        {
+                            value: readingInfo.ReadingMonth,
+                            type: typeof readingInfo.ReadingMonth,
+                            isDate:
+                                readingInfo.ReadingMonth instanceof Date
+                        }
+                    );
+
+                    const driveResult =
+                        await uploadMeterImageToGoogleDrive({
+                            imageBuffer: req.file.buffer,
+                            fileName: path.basename(savedImagePath),
+                            mimeType: req.file.mimetype,
+                            readingId: normalizedReadingId,
+                            attemptNo,
+                            readingMonth: String(
+                                readingInfo.ReadingMonth || ""
+                            ),
+                            customerName: String(
+                                readingInfo.CustomerName ||
+                                "ไม่ทราบชื่อลูกบ้าน"
+                            ),
+                            customerCode: String(
+                                readingInfo.CustomerCode || ""
+                            ),
+                            houseNo: String(
+                                readingInfo.HouseNo || ""
+                            )
+                        });
 
                     googleDriveFileId = driveResult.fileId;
-
 
                     // บันทึก Google Drive File ID ลง TiDB
                     await pool.query(
@@ -400,12 +628,17 @@ export async function detectMeterReading(req, res, next) {
                         ]
                     );
 
-                    console.log("Google Drive upload successful:", {
-                        AttemptID: attemptResult.insertId,
-                        GoogleDriveFileID: googleDriveFileId
-                    });
+                    console.log(
+                        "Google Drive upload successful:",
+                        {
+                            AttemptID: attemptResult.insertId,
+                            GoogleDriveFileID: googleDriveFileId
+                        }
+                    );
+
                 } catch (driveError) {
-                    // หากอัปโหลดไม่สำเร็จ ให้ OCR และการบันทึกผลเดิมทำงานต่อ
+                    // หากอัปโหลดไม่สำเร็จ
+                    // ให้ OCR และการบันทึกผลเดิมทำงานต่อ
                     console.error(
                         "Google Drive upload failed:",
                         driveError.message
@@ -454,7 +687,7 @@ export async function detectMeterReading(req, res, next) {
         }
 
         // ----------------------------------------------------
-        // 9. ส่งผลกลับ Frontend
+        // 10. ส่งผลกลับ Frontend
         // ----------------------------------------------------
 
         console.log("========================================");
@@ -476,7 +709,16 @@ export async function detectMeterReading(req, res, next) {
                 attemptId: attemptResult.insertId,
                 attemptNo,
                 imagePath: relativeImagePath,
-                googleDriveFileId
+                googleDriveFileId,
+
+                // สถานะโควตาหลังจองสิทธิ์ OCR ครั้งนี้
+                quota: {
+                    readingId: quota.readingId,
+                    attemptCount: quota.attemptCount,
+                    maxAttempts: quota.maxAttempts,
+                    remainingAttempts: quota.remainingAttempts,
+                    canManualEntry: quota.canManualEntry
+                }
             }
         });
 
@@ -486,7 +728,7 @@ export async function detectMeterReading(req, res, next) {
 
     } finally {
         // ----------------------------------------------------
-        // 10. ลบ Temporary Folder หลังประมวลผล OCR เสร็จ
+        // 11. ลบ Temporary Folder หลังประมวลผล OCR เสร็จ
         // ----------------------------------------------------
 
         if (tempDir) {
@@ -497,6 +739,7 @@ export async function detectMeterReading(req, res, next) {
                 });
 
                 console.log("Temporary OCR folder removed");
+
             } catch (cleanupError) {
                 console.error(
                     "Failed to cleanup OCR folder:",

@@ -149,7 +149,7 @@ export async function uploadMeterImageToGoogleDrive({
             customerName,
             "ไม่ทราบชื่อลูกบ้าน"
         );
-
+ 
     // หากไม่มีรหัสลูกบ้าน ใช้ข้อความสำรอง
     const normalizedCustomerCode =
         normalizeCustomerFolderName(
