@@ -59,7 +59,6 @@ function sanitizeFileName(fileName) {
 }
 
 // ทำความสะอาดข้อมูลสำหรับใช้เป็นชื่อโฟลเดอร์
-// ไม่บังคับว่าต้องมีค่าเสมอไป
 function normalizeCustomerFolderName(value, fallback = "") {
     const normalized = String(value ?? "")
         .trim()
@@ -117,11 +116,6 @@ function validatePositiveInteger(value, fieldName) {
 
 // ============================================================
 // Upload Meter Image to Google Drive
-//
-// Folder structure:
-// YEAR / MONTH / CUSTOMER CODE_CUSTOMER NAME[_HOUSE NO] / IMAGE
-//
-// houseNo is optional.
 // ============================================================
 
 export async function uploadMeterImageToGoogleDrive({
@@ -143,21 +137,18 @@ export async function uploadMeterImageToGoogleDrive({
 
     const safeFileName = sanitizeFileName(fileName);
 
-    // ไม่มีชื่อก็ใช้ข้อความสำรองเพื่อไม่ให้การอัปโหลดหยุด
     const normalizedCustomerName =
         normalizeCustomerFolderName(
             customerName,
             "ไม่ทราบชื่อลูกบ้าน"
         );
- 
-    // หากไม่มีรหัสลูกบ้าน ใช้ข้อความสำรอง
+
     const normalizedCustomerCode =
         normalizeCustomerFolderName(
             customerCode,
             "UNKNOWN"
         );
 
-    // บ้านเลขที่เป็นข้อมูลไม่บังคับ
     const normalizedHouseNo =
         normalizeCustomerFolderName(houseNo, "");
 
@@ -300,5 +291,263 @@ export async function getMeterImageFromGoogleDrive(fileId) {
         buffer: imageBuffer,
         mimeType: result.mimeType,
         fileName: result.fileName || "meter-image"
+    };
+}
+
+// ============================================================
+// Upload Payment Slip to Google Drive
+//
+// Folder structure:
+// Payment Slips / YEAR / MONTH / CUSTOMER
+// ============================================================
+
+export async function uploadPaymentSlipToGoogleDrive({
+    imageBuffer,
+    fileName,
+    mimeType = "image/jpeg",
+
+    paymentID,
+    billID,
+    customerID,
+
+    billingMonth,
+    customerName,
+    customerCode,
+    houseNo
+}) {
+    validateGoogleDriveConfig();
+    validateImage(imageBuffer, mimeType);
+
+    const normalizedPaymentID =
+        validatePositiveInteger(paymentID, "paymentID");
+
+    const normalizedBillID =
+        validatePositiveInteger(billID, "billID");
+
+    const normalizedCustomerID =
+        validatePositiveInteger(customerID, "customerID");
+
+    const normalizedBillingMonth =
+        normalizeReadingMonth(billingMonth);
+
+    const normalizedCustomerName =
+        normalizeCustomerFolderName(
+            customerName,
+            "ไม่ทราบชื่อลูกบ้าน"
+        );
+
+    const normalizedCustomerCode =
+        normalizeCustomerFolderName(
+            customerCode,
+            "UNKNOWN"
+        );
+
+    const normalizedHouseNo =
+        normalizeCustomerFolderName(houseNo, "");
+
+    const safeFileName = sanitizeFileName(
+        fileName || `Payment_${normalizedPaymentID}.jpg`
+    );
+
+    const payload = {
+        action: "uploadPaymentSlip",
+        token: GOOGLE_DRIVE_UPLOAD_TOKEN,
+
+        fileName: safeFileName,
+        mimeType,
+        imageBase64: imageBuffer.toString("base64"),
+
+        paymentID: normalizedPaymentID,
+        billID: normalizedBillID,
+        customerID: normalizedCustomerID,
+
+        billingMonth: normalizedBillingMonth,
+        customerName: normalizedCustomerName,
+        customerCode: normalizedCustomerCode,
+        houseNo: normalizedHouseNo
+    };
+
+    console.log("Uploading payment slip to Google Drive:", {
+        paymentID: normalizedPaymentID,
+        billID: normalizedBillID,
+        customerID: normalizedCustomerID,
+        billingMonth: normalizedBillingMonth,
+        fileName: safeFileName
+    });
+
+    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60000)
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `Google Drive payment slip upload HTTP error: ${response.status}`
+        );
+    }
+
+    const result = await response.json();
+
+    if (!result.success || !result.fileId) {
+        throw new Error(
+            `Google Drive payment slip upload failed: ${
+                result.message || "Unknown error"
+            }`
+        );
+    }
+
+    console.log("Payment slip upload successful:", {
+        fileId: result.fileId,
+        paymentID: normalizedPaymentID,
+        folderPath: result.folderPath || null
+    });
+
+    return {
+        fileId: result.fileId,
+        fileName: result.fileName || safeFileName,
+        folderPath: result.folderPath || null,
+
+        paymentID: normalizedPaymentID,
+        billID: normalizedBillID,
+        customerID: normalizedCustomerID,
+
+        billingMonth: normalizedBillingMonth,
+        storage: "google_drive"
+    };
+}
+
+// ============================================================
+// Get Payment Slip from Google Drive
+// ============================================================
+
+export async function getPaymentSlipFromGoogleDrive(fileId) {
+    validateGoogleDriveConfig();
+
+    const normalizedFileId = String(fileId || "").trim();
+
+    if (
+        !normalizedFileId ||
+        normalizedFileId.length > 200
+    ) {
+        throw new Error("Invalid Google Drive payment slip file ID");
+    }
+
+    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            action: "getPaymentSlip",
+            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
+            fileId: normalizedFileId
+        }),
+        signal: AbortSignal.timeout(60000)
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `Google Drive payment slip request failed: HTTP ${response.status}`
+        );
+    }
+
+    const result = await response.json();
+
+    if (!result.success || !result.imageBase64) {
+        throw new Error(
+            result.message ||
+            "Unable to retrieve Google Drive payment slip"
+        );
+    }
+
+    if (!ALLOWED_IMAGE_TYPES.includes(result.mimeType)) {
+        throw new Error("Unsupported payment slip image type");
+    }
+
+    const imageBuffer = Buffer.from(
+        result.imageBase64,
+        "base64"
+    );
+
+    if (
+        imageBuffer.length === 0 ||
+        imageBuffer.length > MAX_IMAGE_SIZE
+    ) {
+        throw new Error("Invalid payment slip image size");
+    }
+
+    return {
+        buffer: imageBuffer,
+        mimeType: result.mimeType,
+        fileName: result.fileName || "payment-slip"
+    };
+}
+
+// ============================================================
+// Delete Payment Slip from Google Drive
+// ลบเฉพาะสลิปที่ตรงกับ PaymentID ที่ระบุ
+// ============================================================
+
+export async function deletePaymentSlipFromGoogleDrive({
+    fileId,
+    paymentID
+}) {
+    validateGoogleDriveConfig();
+
+    const normalizedFileId = String(fileId || "").trim();
+
+    if (
+        !normalizedFileId ||
+        normalizedFileId.length > 200
+    ) {
+        throw new Error("Invalid Google Drive payment slip file ID");
+    }
+
+    const normalizedPaymentID = validatePositiveInteger(
+        paymentID,
+        "paymentID"
+    );
+
+    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            action: "deletePaymentSlip",
+            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
+            fileId: normalizedFileId,
+            paymentID: normalizedPaymentID
+        }),
+        signal: AbortSignal.timeout(60000)
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `Google Drive payment slip delete HTTP error: ${response.status}`
+        );
+    }
+
+    const result = await response.json();
+
+    if (!result.success) {
+        throw new Error(
+            result.message || "Unable to delete payment slip"
+        );
+    }
+
+    console.log("Payment slip deleted:", {
+        paymentID: normalizedPaymentID,
+        fileId: normalizedFileId
+    });
+
+    return {
+        success: true,
+        fileId: normalizedFileId,
+        paymentID: normalizedPaymentID
     };
 }

@@ -1,3 +1,4 @@
+
 import { pool } from "../config/db.js";
 
 // ========================================
@@ -11,24 +12,18 @@ export async function getResidentDashboardData(customerID) {
             COUNT(*) AS TotalBills,
 
             SUM(
-                CASE
-                    WHEN Status = 'Unpaid'
-                    THEN 1 ELSE 0
-                END
+                CASE WHEN Status = 'Unpaid'
+                THEN 1 ELSE 0 END
             ) AS UnpaidBills,
 
             SUM(
-                CASE
-                    WHEN Status = 'PendingVerification'
-                    THEN 1 ELSE 0
-                END
+                CASE WHEN Status = 'PendingVerification'
+                THEN 1 ELSE 0 END
             ) AS PendingBills,
 
             SUM(
-                CASE
-                    WHEN Status = 'Paid'
-                    THEN 1 ELSE 0
-                END
+                CASE WHEN Status = 'Paid'
+                THEN 1 ELSE 0 END
             ) AS PaidBills,
 
             SUM(
@@ -202,23 +197,26 @@ export async function getResidentPaymentHistory(
 }
 
 // ========================================
-// SUBMIT RESIDENT PAYMENT
+// CREATE RESIDENT PAYMENT DRAFT
+//
+// สร้างรายการ Pending เพื่อรับ PaymentID
+// ยังไม่เปลี่ยนสถานะบิล
 // ========================================
 
-export async function createResidentPayment(
+export async function createResidentPaymentDraft(
     customerID,
     data
 ) {
     const billID = Number(data.BillID);
     const amount = Number(data.Amount);
 
-    const paymentMethod = "QR";
-    const slipPath = String(data.SlipPath ?? "").trim();
     const transactionRef = String(
         data.TransactionRef ?? ""
     ).trim();
 
-    const remark = String(data.Remark ?? "").trim();
+    const remark = String(
+        data.Remark ?? ""
+    ).trim();
 
     if (
         !Number.isInteger(billID) ||
@@ -234,29 +232,33 @@ export async function createResidentPayment(
         throw new Error("จำนวนเงินไม่ถูกต้อง");
     }
 
-    if (!slipPath) {
-        throw new Error("กรุณาแนบหลักฐานการชำระเงิน");
-    }
-
     const connection = await pool.getConnection();
 
     try {
         await connection.beginTransaction();
 
-        // ตรวจสอบบิลและล็อกแถวระหว่างทำรายการ
+        // ตรวจสอบบิลและข้อมูลลูกบ้าน
         const [billRows] = await connection.query(
             `
             SELECT
-                BillID,
-                CustomerID,
-                Amount,
-                Status
+                b.BillID,
+                b.CustomerID,
+                b.Amount,
+                b.BillingMonth,
+                b.Status,
 
-            FROM bills
+                c.CustomerCode,
+                c.CustomerName,
+                c.HouseNo
+
+            FROM bills b
+
+            INNER JOIN customers c
+                ON c.CustomerID = b.CustomerID
 
             WHERE
-                BillID = ?
-                AND CustomerID = ?
+                b.BillID = ?
+                AND b.CustomerID = ?
 
             LIMIT 1
             FOR UPDATE
@@ -289,26 +291,27 @@ export async function createResidentPayment(
         }
 
         // ป้องกันการแจ้งชำระซ้ำ
-        const [existingPayments] = await connection.query(
-            `
-            SELECT PaymentID
+        const [existingPayments] =
+            await connection.query(
+                `
+                SELECT PaymentID
 
-            FROM payments
+                FROM payments
 
-            WHERE
-                BillID = ?
-                AND CustomerID = ?
-                AND Status IN (
-                    'Pending',
-                    'UnderReview',
-                    'Verified'
-                )
+                WHERE
+                    BillID = ?
+                    AND CustomerID = ?
+                    AND Status IN (
+                        'Pending',
+                        'UnderReview',
+                        'Verified'
+                    )
 
-            LIMIT 1
-            FOR UPDATE
-            `,
-            [billID, customerID]
-        );
+                LIMIT 1
+                FOR UPDATE
+                `,
+                [billID, customerID]
+            );
 
         if (existingPayments.length > 0) {
             throw new Error(
@@ -316,7 +319,8 @@ export async function createResidentPayment(
             );
         }
 
-        // บันทึกรายการชำระเงิน
+        // สร้างรายการ Pending ก่อนอัปโหลด
+        // SlipPath ใช้ค่าว่างเพื่อไม่เก็บ File ID ซ้ำ
         const [result] = await connection.query(
             `
             INSERT INTO payments (
@@ -332,23 +336,137 @@ export async function createResidentPayment(
             )
 
             VALUES (
-                ?, ?, ?, ?, CURRENT_TIMESTAMP,
-                'Pending', ?, ?, ?
+                ?, ?, ?, 'QR', CURRENT_TIMESTAMP,
+                'Pending', '', ?, ?
             )
             `,
             [
                 billID,
                 customerID,
                 amount,
-                paymentMethod,
-                slipPath,
                 transactionRef || null,
                 remark || null
             ]
         );
 
-        // เปลี่ยนสถานะบิลเป็นรอตรวจสอบ
-        await connection.query(
+        await connection.commit();
+
+        return {
+            PaymentID: result.insertId,
+            BillID: billID,
+            CustomerID: customerID,
+            Amount: amount,
+            BillingMonth: bill.BillingMonth,
+
+            CustomerCode: bill.CustomerCode,
+            CustomerName: bill.CustomerName,
+            HouseNo: bill.HouseNo,
+
+            Status: "Pending"
+        };
+
+    } catch (err) {
+        await connection.rollback();
+        throw err;
+
+    } finally {
+        connection.release();
+    }
+}
+
+// ========================================
+// FINALIZE RESIDENT PAYMENT
+//
+// เรียกหลังอัปโหลด Google Drive สำเร็จ
+// บันทึก GoogleDriveFileID
+// และเปลี่ยนบิลเป็น PendingVerification
+// ========================================
+
+export async function finalizeResidentPayment(
+    customerID,
+    paymentID,
+    googleDriveFileID
+) {
+    const normalizedPaymentID = Number(paymentID);
+    const normalizedFileID = String(
+        googleDriveFileID || ""
+    ).trim();
+
+    if (
+        !Number.isInteger(normalizedPaymentID) ||
+        normalizedPaymentID <= 0
+    ) {
+        throw new Error("รหัสรายการชำระเงินไม่ถูกต้อง");
+    }
+
+    if (
+        !normalizedFileID ||
+        normalizedFileID.length > 200
+    ) {
+        throw new Error("ไม่พบรหัสไฟล์หลักฐานการชำระเงิน");
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+        await connection.beginTransaction();
+
+        // ตรวจสอบรายการชำระเงิน
+        const [paymentRows] = await connection.query(
+            `
+            SELECT
+                PaymentID,
+                BillID,
+                CustomerID,
+                Status
+
+            FROM payments
+
+            WHERE
+                PaymentID = ?
+                AND CustomerID = ?
+
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [normalizedPaymentID, customerID]
+        );
+
+        const payment = paymentRows[0];
+
+        if (!payment || payment.Status !== "Pending") {
+            throw new Error(
+                "ไม่พบรายการชำระเงินที่รอดำเนินการ"
+            );
+        }
+
+        // บันทึก Google Drive File ID
+        const [updatePayment] = await connection.query(
+            `
+            UPDATE payments
+
+            SET GoogleDriveFileID = ?
+
+            WHERE
+                PaymentID = ?
+                AND CustomerID = ?
+                AND Status = 'Pending'
+            `,
+            [
+                normalizedFileID,
+                normalizedPaymentID,
+                customerID
+            ]
+        );
+
+        if (updatePayment.affectedRows !== 1) {
+            throw new Error(
+                "ไม่สามารถบันทึกหลักฐานการชำระเงินได้"
+            );
+        }
+
+        // เปลี่ยนสถานะบิลหลังมีหลักฐานแล้วเท่านั้น
+        const [updateBill] = await connection.query(
             `
             UPDATE bills
 
@@ -361,15 +479,23 @@ export async function createResidentPayment(
                 AND CustomerID = ?
                 AND Status = 'Unpaid'
             `,
-            [billID, customerID]
+            [
+                payment.BillID,
+                customerID
+            ]
         );
+
+        if (updateBill.affectedRows !== 1) {
+            throw new Error(
+                "ไม่สามารถเปลี่ยนสถานะใบแจ้งหนี้ได้"
+            );
+        }
 
         await connection.commit();
 
         return {
-            PaymentID: result.insertId,
-            BillID: billID,
-            Amount: amount,
+            PaymentID: normalizedPaymentID,
+            BillID: payment.BillID,
             Status: "Pending",
             Message: "ส่งหลักฐานการชำระเงินเรียบร้อยแล้ว"
         };
@@ -381,4 +507,46 @@ export async function createResidentPayment(
     } finally {
         connection.release();
     }
+}
+
+// ========================================
+// DELETE PAYMENT DRAFT
+//
+// ใช้เมื่ออัปโหลด Google Drive ไม่สำเร็จ
+// ลบเฉพาะรายการ Pending ที่ยังไม่มี File ID
+// ========================================
+
+export async function deleteResidentPaymentDraft(
+    customerID,
+    paymentID
+) {
+    const normalizedPaymentID = Number(paymentID);
+
+    if (
+        !Number.isInteger(normalizedPaymentID) ||
+        normalizedPaymentID <= 0
+    ) {
+        return false;
+    }
+
+    const [result] = await pool.query(
+        `
+        DELETE FROM payments
+
+        WHERE
+            PaymentID = ?
+            AND CustomerID = ?
+            AND Status = 'Pending'
+            AND (
+                GoogleDriveFileID IS NULL
+                OR GoogleDriveFileID = ''
+            )
+        `,
+        [
+            normalizedPaymentID,
+            customerID
+        ]
+    );
+
+    return result.affectedRows === 1;
 }

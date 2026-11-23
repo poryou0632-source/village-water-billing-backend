@@ -1,3 +1,4 @@
+
 import express from "express";
 
 import {
@@ -7,6 +8,8 @@ import {
     getResidentPayments,
     submitResidentPayment
 } from "../controllers/residentController.js";
+
+import { upload } from "../middleware/upload.js";
 
 const router = express.Router();
 
@@ -22,7 +25,11 @@ router.get("/bills/:billId", getResidentBillDetail);
 // ประวัติการชำระเงิน
 router.get("/payments", getResidentPayments);
 
-// แจ้งชำระเงิน
-router.post("/payments", submitResidentPayment);
+// แจ้งชำระเงินพร้อมแนบหลักฐาน
+router.post(
+    "/payments",
+    upload.single("SlipImage"),
+    submitResidentPayment
+);
 
 export default router;
