@@ -6,12 +6,15 @@ import {
     getResidentPaymentHistory,
     createResidentPaymentDraft,
     finalizeResidentPayment,
-    deleteResidentPaymentDraft
+    deleteResidentPaymentDraft,
+    getResidentUsageHistory,
+    getResidentUsageImage
 } from "../services/residentService.js";
 
 import {
     uploadPaymentSlipToGoogleDrive,
-    deletePaymentSlipFromGoogleDrive
+    deletePaymentSlipFromGoogleDrive,
+    getMeterImageFromGoogleDrive
 } from "../services/googleDriveService.js";
 
 // ========================================
@@ -159,6 +162,124 @@ export async function getResidentPayments(req, res, next) {
 }
 
 // ========================================
+// GET /api/resident/usage
+//
+// ประวัติการใช้น้ำของลูกบ้าน
+// แสดงเฉพาะ Reading ที่ Confirmed
+// ========================================
+
+export async function getResidentUsage(req, res, next) {
+    try {
+        const customerID = getCustomerID(req);
+
+        if (!customerID) {
+            return res.status(403).json({
+                success: false,
+                message: "ไม่พบข้อมูลผู้ใช้น้ำของบัญชีนี้"
+            });
+        }
+
+        const usageHistory = await getResidentUsageHistory(
+            customerID
+        );
+
+        return res.status(200).json({
+            success: true,
+            count: usageHistory.length,
+            data: usageHistory
+        });
+
+    } catch (err) {
+        next(err);
+    }
+}
+
+// ========================================
+// GET /api/resident/usage/:readingId/image
+//
+// เปิดดูรูปมิเตอร์ที่เจ้าหน้าที่เลือก
+// และตรวจสอบยืนยันแล้ว
+// ========================================
+
+export async function getResidentUsageImageController(
+    req,
+    res,
+    next
+) {
+    try {
+        const customerID = getCustomerID(req);
+        const readingID = Number(req.params.readingId);
+
+        if (!customerID) {
+            return res.status(403).json({
+                success: false,
+                message: "ไม่พบข้อมูลผู้ใช้น้ำของบัญชีนี้"
+            });
+        }
+
+        if (
+            !Number.isInteger(readingID) ||
+            readingID <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "รหัสประวัติการใช้น้ำไม่ถูกต้อง"
+            });
+        }
+
+        // ตรวจสอบสิทธิ์และสถานะรูปจาก Service
+        const imageRecord = await getResidentUsageImage(
+            customerID,
+            readingID
+        );
+
+        if (!imageRecord?.GoogleDriveFileID) {
+            return res.status(404).json({
+                success: false,
+                message: "ไม่พบรูปมิเตอร์ที่เจ้าหน้าที่ตรวจสอบและยืนยันแล้ว"
+            });
+        }
+
+        // ดึงรูปจาก Google Drive
+        const image = await getMeterImageFromGoogleDrive(
+            imageRecord.GoogleDriveFileID
+        );
+
+        if (!image?.buffer) {
+            return res.status(404).json({
+                success: false,
+                message: "ไม่สามารถเปิดรูปมิเตอร์ได้"
+            });
+        }
+
+        res.setHeader(
+            "Content-Type",
+            image.mimeType || "image/jpeg"
+        );
+
+        res.setHeader(
+            "Content-Length",
+            image.buffer.length
+        );
+
+        res.setHeader(
+            "Cache-Control",
+            "private, no-store"
+        );
+
+        res.setHeader(
+            "X-Content-Type-Options",
+            "nosniff"
+        );
+
+        return res.status(200).send(image.buffer);
+
+    } catch (err) {
+        next(err);
+    }
+}
+
+// ========================================
 // POST /api/resident/payments
 //
 // ขั้นตอน:
@@ -251,7 +372,6 @@ export async function submitResidentPayment(req, res, next) {
             houseNo: paymentDraft.HouseNo
         });
 
-        // ตรวจสอบผลลัพธ์จาก Google Drive
         if (!uploadedFile?.fileId) {
             throw new Error(
                 "Google Drive ไม่ส่ง File ID กลับมา"
@@ -293,7 +413,6 @@ export async function submitResidentPayment(req, res, next) {
 
         if (paymentDraft && !finalized) {
             try {
-                // ลบ Draft จากฐานข้อมูลก่อน
                 const deleted = await deleteResidentPaymentDraft(
                     customerID,
                     paymentDraft.PaymentID
@@ -305,8 +424,6 @@ export async function submitResidentPayment(req, res, next) {
                         paymentDraft.PaymentID
                     );
 
-                    // ลบไฟล์จาก Google Drive
-                    // ทำเฉพาะเมื่อมี File ID และลบ Draft สำเร็จ
                     if (uploadedFile?.fileId) {
                         try {
                             await deletePaymentSlipFromGoogleDrive({
@@ -363,7 +480,6 @@ export async function submitResidentPayment(req, res, next) {
             });
         }
 
-        // ข้อผิดพลาดอื่นส่งให้ Error Handler กลาง
         next(err);
     }
 }

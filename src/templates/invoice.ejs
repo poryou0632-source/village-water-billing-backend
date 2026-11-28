@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="th">
 <head>
@@ -106,7 +107,7 @@
         }
 
         th, td {
-            padding: 10px 8px;
+            padding: 9px 8px;
             border: 1px solid #dbe3ea;
             vertical-align: middle;
         }
@@ -120,6 +121,12 @@
         .number {
             text-align: right;
             white-space: nowrap;
+        }
+
+        .replacement-heading {
+            background: #edf7f2;
+            color: #23765b;
+            font-weight: bold;
         }
 
         .total-box {
@@ -207,11 +214,11 @@
 </head>
 
 <body>
+
 <%
     function formatDate(value) {
         if (!value) return "-";
 
-        // จัดการวันที่ SQL โดยไม่ให้วันที่เลื่อนเพราะ timezone
         const raw = String(value);
         const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
 
@@ -237,30 +244,31 @@
     }
 
     function formatBillingMonth(value) {
-    if (!value) return "-";
+        if (!value) return "-";
 
-    const raw = String(value);
-    const match = raw.match(/^(\d{4})-(\d{2})/);
+        const raw = String(value);
+        const match = raw.match(/^(\d{4})-(\d{2})/);
 
-    let date;
+        let date;
 
-    if (match) {
-        date = new Date(
-            Number(match[1]),
-            Number(match[2]) - 1,
-            1
-        );
-    } else {
-        date = new Date(value);
+        if (match) {
+            date = new Date(
+                Number(match[1]),
+                Number(match[2]) - 1,
+                1
+            );
+        } else {
+            date = new Date(value);
+        }
+
+        if (Number.isNaN(date.getTime())) return "-";
+
+        return date.toLocaleDateString("th-TH", {
+            month: "long",
+            year: "numeric"
+        });
     }
 
-    if (Number.isNaN(date.getTime())) return "-";
-
-    return date.toLocaleDateString("th-TH", {
-        month: "long",
-        year: "numeric"
-    });
-}
     function formatNumber(value) {
         if (value === null || value === undefined || value === "") {
             return "-";
@@ -300,18 +308,32 @@
 %>
 
 <% if (!Array.isArray(bills) || bills.length === 0) { %>
+
     <section class="invoice">
         <h2>ไม่พบข้อมูลใบแจ้งหนี้</h2>
         <p>ไม่พบรายการใบแจ้งหนี้สำหรับเดือนที่เลือก</p>
     </section>
+
 <% } else { %>
 
 <% bills.forEach(function(bill) {
+
     const usage = Number(bill.UsageUnit ?? 0);
-    const amount = Number(bill.Amount ?? bill.TotalAmount ?? 0);
+
+    const amount = Number(
+        bill.Amount ?? bill.TotalAmount ?? 0
+    );
+
     const waterCharge = Number(
         bill.WaterCharge ?? (usage * pricePerUnit)
     );
+
+    const isMeterReplacement =
+        Number(bill.IsMeterReplacement) === 1 ||
+        bill.IsMeterReplacement === true;
+
+    const oldMeterUsage = bill.OldMeterUsage;
+    const newMeterUsage = bill.NewMeterUsage;
 
     const referenceNo = bill.ReferenceNo ||
         `WTR-${bill.BillID ?? "-"}`;
@@ -333,11 +355,14 @@
     } else if (bill.Status === "PendingVerification") {
         statusText = "รอตรวจสอบการชำระ";
     }
+
 %>
 
     <section class="invoice">
 
+        <!-- HEADER -->
         <div class="header">
+
             <div class="brand">
                 <h1>SMART VILLAGE</h1>
                 <p>ระบบจัดการค่าน้ำประปาหมู่บ้าน</p>
@@ -346,18 +371,24 @@
 
             <div class="invoice-title">
                 <h2>ใบแจ้งหนี้</h2>
+
                 <div class="invoice-no">
                     เลขที่: <%= escapeHTML(referenceNo) %>
                 </div>
+
                 <div class="invoice-no">
-                    เดือนที่เรียกเก็บ: <%= formatBillingMonth(billingMonth) %>
+                    เดือนที่เรียกเก็บ:
+                    <%= formatBillingMonth(billingMonth) %>
                 </div>
             </div>
+
         </div>
 
+        <!-- CUSTOMER -->
         <div class="section-title">ข้อมูลผู้ใช้น้ำ</div>
 
         <div class="customer-grid">
+
             <div>
                 <div class="field-label">รหัสลูกบ้าน</div>
                 <div class="field-value">
@@ -392,60 +423,166 @@
                     <%= formatDate(bill.DueDate) %>
                 </div>
             </div>
+
         </div>
 
+        <!-- WATER USAGE -->
         <div class="section-title">รายละเอียดการใช้น้ำ</div>
 
         <table>
+
             <thead>
+
                 <tr>
                     <th>รายการ</th>
-                    <th class="number">เลขมิเตอร์ครั้งก่อน</th>
-                    <th class="number">เลขมิเตอร์ปัจจุบัน</th>
+                    <th class="number">เลขครั้งก่อน</th>
+                    <th class="number">เลขครั้งสุดท้าย / ปัจจุบัน</th>
                     <th class="number">ปริมาณน้ำ (หน่วย)</th>
                 </tr>
+
             </thead>
 
             <tbody>
-                <tr>
-                    <td>ค่าน้ำประปา</td>
-                    <td class="number">
-                        <%= formatNumber(bill.PreviousReading) %>
-                    </td>
-                    <td class="number">
-                        <%= formatNumber(bill.CurrentReading) %>
-                    </td>
-                    <td class="number">
-                        <%= formatNumber(usage) %>
-                    </td>
-                </tr>
+
+                <% if (isMeterReplacement) { %>
+
+                    <!-- OLD METER -->
+                    <tr class="replacement-heading">
+                        <td colspan="4">มิเตอร์เก่า</td>
+                    </tr>
+
+                    <tr>
+                        <td>การใช้น้ำจากมิเตอร์เก่า</td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.OldPreviousReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.OldFinalReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(oldMeterUsage) %>
+                        </td>
+                    </tr>
+
+                    <!-- NEW METER -->
+                    <tr class="replacement-heading">
+                        <td colspan="4">
+                            มิเตอร์ใหม่
+                            <% if (bill.ReplacementDate) { %>
+                                (เปลี่ยนวันที่ <%= formatDate(bill.ReplacementDate) %>)
+                            <% } %>
+                        </td>
+                    </tr>
+
+                    <tr>
+                        <td>การใช้น้ำจากมิเตอร์ใหม่</td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.NewInitialReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.CurrentReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(newMeterUsage) %>
+                        </td>
+                    </tr>
+
+                    <!-- TOTAL -->
+                    <tr>
+                        <td colspan="3">
+                            <strong>ปริมาณน้ำรวมทั้งสองมิเตอร์</strong>
+                        </td>
+
+                        <td class="number">
+                            <strong><%= formatNumber(usage) %></strong>
+                        </td>
+                    </tr>
+
+                <% } else { %>
+
+                    <!-- NORMAL METER -->
+                    <tr>
+                        <td>ค่าน้ำประปา</td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.PreviousReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(bill.CurrentReading) %>
+                        </td>
+
+                        <td class="number">
+                            <%= formatNumber(usage) %>
+                        </td>
+                    </tr>
+
+                <% } %>
+
             </tbody>
+
         </table>
 
+        <!-- PAYMENT SUMMARY -->
         <div class="section-title">สรุปยอดชำระ</div>
 
         <div class="total-box">
+
+            <% if (isMeterReplacement) { %>
+
+                <div class="total-row">
+                    <span>ปริมาณน้ำจากมิเตอร์เก่า</span>
+                    <strong>
+                        <%= formatNumber(oldMeterUsage) %> หน่วย
+                    </strong>
+                </div>
+
+                <div class="total-row">
+                    <span>ปริมาณน้ำจากมิเตอร์ใหม่</span>
+                    <strong>
+                        <%= formatNumber(newMeterUsage) %> หน่วย
+                    </strong>
+                </div>
+
+            <% } %>
+
             <div class="total-row">
-                <span>ปริมาณน้ำที่ใช้</span>
-                <strong><%= formatNumber(usage) %> หน่วย</strong>
+                <span>ปริมาณน้ำที่ใช้รวม</span>
+                <strong>
+                    <%= formatNumber(usage) %> หน่วย
+                </strong>
             </div>
 
             <div class="total-row">
                 <span>อัตราค่าน้ำ</span>
-                <strong><%= formatMoney(pricePerUnit) %> บาท/หน่วย</strong>
+                <strong>
+                    <%= formatMoney(pricePerUnit) %> บาท/หน่วย
+                </strong>
             </div>
 
             <div class="total-row">
                 <span>ค่าน้ำประปา</span>
-                <strong><%= formatMoney(waterCharge) %> บาท</strong>
+                <strong>
+                    <%= formatMoney(waterCharge) %> บาท
+                </strong>
             </div>
 
             <div class="total-row grand-total">
                 <span>ยอดรวมที่ต้องชำระ</span>
-                <span><%= formatMoney(amount) %> บาท</span>
+                <span>
+                    <%= formatMoney(amount) %> บาท
+                </span>
             </div>
+
         </div>
 
+        <!-- PAYMENT STATUS -->
         <div class="section-title">สถานะการชำระเงิน</div>
 
         <div>
@@ -454,26 +591,53 @@
             </span>
         </div>
 
+        <!-- NOTE -->
         <div class="note">
+
             <strong>หมายเหตุ</strong>
-            <p>
-                ค่าน้ำคำนวณจากปริมาณน้ำที่ใช้จริง
-                ในอัตราหน่วยละ 6 บาท 
-            </p>
+
+            <% if (isMeterReplacement) { %>
+
+                <p>
+                    ใบแจ้งหนี้ฉบับนี้คำนวณจากปริมาณน้ำที่ใช้จริง
+                    ของมิเตอร์เก่าและมิเตอร์ใหม่รวมกัน
+                </p>
+
+                <p>
+                    อัตราค่าน้ำหน่วยละ 6 บาท
+                </p>
+
+            <% } else { %>
+
+                <p>
+                    ค่าน้ำคำนวณจากปริมาณน้ำที่ใช้จริง
+                    ในอัตราหน่วยละ 6 บาท
+                </p>
+
+            <% } %>
+
             <p>
                 กรุณาชำระเงินภายในวันครบกำหนดที่ระบุในใบแจ้งหนี้
             </p>
+
         </div>
 
+        <!-- FOOTER -->
         <div class="footer">
+
             เอกสารจากระบบจัดการค่าน้ำประปาหมู่บ้าน Smart Village
+
             <br>
-            เลขที่ใบแจ้งหนี้: <%= escapeHTML(referenceNo) %>
+
+            เลขที่ใบแจ้งหนี้:
+            <%= escapeHTML(referenceNo) %>
+
         </div>
 
     </section>
 
 <% }); %>
+
 <% } %>
 
 </body>

@@ -7,10 +7,18 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-// Database
+
+// ========================================
+// DATABASE
+// ========================================
+
 import { testConnection } from "./src/config/db.js";
 
-// Middleware
+
+// ========================================
+// MIDDLEWARE
+// ========================================
+
 import {
     requireAuth,
     requireRole
@@ -21,7 +29,11 @@ import {
     notFoundHandler
 } from "./src/middleware/errorHandler.js";
 
-// Routes
+
+// ========================================
+// ROUTES
+// ========================================
+
 import customerRoutes from "./src/routes/customerRoutes.js";
 import meterRoutes from "./src/routes/meterRoutes.js";
 import meterWorkspaceRoutes from "./src/routes/meterWorkspaceRoutes.js";
@@ -31,31 +43,49 @@ import aiRoutes from "./src/routes/aiRoutes.js";
 import meterChangeRequestRoutes from "./src/routes/meterChangeRequestRoutes.js";
 import authRoutes from "./src/routes/authRoutes.js";
 import residentRoutes from "./src/routes/residentRoutes.js";
+import verificationRoutes from "./src/routes/verificationRoutes.js";
 
-// Initialize Express
+
+// ========================================
+// INITIALIZE EXPRESS
+// ========================================
+
 const app = express();
+
 const PORT = process.env.PORT || 5001;
 
-// CORS Configuration
+
+// ========================================
+// CORS CONFIGURATION
+// ========================================
+
 const allowedOrigins = (
     process.env.CORS_ORIGIN || "http://localhost:5173"
 )
     .split(",")
     .map(origin => origin.trim());
 
-// Global Middleware
 app.use(cors({
     origin: allowedOrigins
 }));
 
+
+// ========================================
+// GLOBAL MIDDLEWARE
+// ========================================
+
 app.use(express.json());
 
-// Health Check
+
+// ========================================
+// HEALTH CHECK
+// ========================================
+
 app.get("/api/health", async (req, res) => {
     try {
         await testConnection();
 
-        res.json({
+        return res.json({
             status: "ok",
             database: "connected"
         });
@@ -63,7 +93,7 @@ app.get("/api/health", async (req, res) => {
     } catch (err) {
         console.error("Health Check Error:", err);
 
-        res.status(500).json({
+        return res.status(500).json({
             status: "error",
             database: "disconnected",
             message: err.message
@@ -71,15 +101,27 @@ app.get("/api/health", async (req, res) => {
     }
 });
 
+
 // ========================================
 // API ROUTES
 // ========================================
 
-// Authentication
-app.use("/api/auth", authRoutes);
 
-// Resident API
-// เฉพาะผู้ใช้ที่ Login และมี Role = Resident เท่านั้น
+// ----------------------------------------
+// 1. AUTHENTICATION
+// ----------------------------------------
+
+app.use(
+    "/api/auth",
+    authRoutes
+);
+
+
+// ----------------------------------------
+// 2. RESIDENT API
+// เฉพาะผู้ใช้ที่ Login และ Role = Resident
+// ----------------------------------------
+
 app.use(
     "/api/resident",
     requireAuth,
@@ -87,42 +129,114 @@ app.use(
     residentRoutes
 );
 
-// Customer Management
-app.use("/api/customers", customerRoutes);
 
-// Meter Reading
-app.use("/api/meter-readings", meterRoutes);
+// ----------------------------------------
+// 3. CUSTOMER MANAGEMENT
+// ----------------------------------------
 
-// Meter Workspace
-app.use("/api/meter-workspace", meterWorkspaceRoutes);
+app.use(
+    "/api/customers",
+    customerRoutes
+);
 
-// Billing Management
-app.use("/api/billing", billingRoutes);
 
-// Payment Management
-app.use("/api/payments", paymentRoutes);
+// ----------------------------------------
+// 4. METER READING
+// ----------------------------------------
 
-// AI / OCR
-app.use("/api/ai", aiRoutes);
+app.use(
+    "/api/meter-readings",
+    meterRoutes
+);
 
-// Meter Change Requests
+
+// ----------------------------------------
+// 5. METER WORKSPACE
+// ----------------------------------------
+
+app.use(
+    "/api/meter-workspace",
+    meterWorkspaceRoutes
+);
+
+
+// ----------------------------------------
+// 6. BILLING MANAGEMENT
+// ----------------------------------------
+
+app.use(
+    "/api/billing",
+    billingRoutes
+);
+
+
+// ----------------------------------------
+// 7. PAYMENT MANAGEMENT
+// ----------------------------------------
+
+app.use(
+    "/api/payments",
+    paymentRoutes
+);
+
+
+// ----------------------------------------
+// 8. AI / OCR
+// ----------------------------------------
+
+app.use(
+    "/api/ai",
+    aiRoutes
+);
+
+
+// ----------------------------------------
+// 9. OCR VERIFICATION & GROUND TRUTH
+//
+// ระบบตรวจสอบ OCR เดิม:
+// - Pending Verifications
+// - Verify Meter Reading
+// - OCR Evaluation
+// - Get Verification Image
+//
+// ระบบ Ground Truth ใหม่:
+// - Get All Ground Truth Images
+// - Save Ground Truth
+// ----------------------------------------
+
+app.use(
+    "/api/verifications",
+    verificationRoutes
+);
+
+
+// ----------------------------------------
+// 10. METER CHANGE REQUESTS
+// ----------------------------------------
+
 app.use(
     "/api/meter-change-requests",
     meterChangeRequestRoutes
 );
 
+
 // ========================================
 // ERROR HANDLING
 // ========================================
 
+// จัดการ API ที่ไม่มี Route รองรับ
 app.use(notFoundHandler);
+
+// จัดการ Error จากระบบทั้งหมด
 app.use(errorHandler);
+
 
 // ========================================
 // START SERVER
 // ========================================
 
 app.listen(PORT, async () => {
+
     console.log(
         `Village Water Billing API running at http://localhost:${PORT}`
     );
@@ -140,4 +254,5 @@ app.listen(PORT, async () => {
             err.message
         );
     }
+
 });

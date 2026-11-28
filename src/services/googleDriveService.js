@@ -15,6 +15,21 @@ const ALLOWED_IMAGE_TYPES = [
     "image/webp"
 ];
 
+const MONTH_NAMES = [
+    "01_January",
+    "02_February",
+    "03_March",
+    "04_April",
+    "05_May",
+    "06_June",
+    "07_July",
+    "08_August",
+    "09_September",
+    "10_October",
+    "11_November",
+    "12_December"
+];
+
 // ============================================================
 // Helpers
 // ============================================================
@@ -58,7 +73,6 @@ function sanitizeFileName(fileName) {
     return safeFileName;
 }
 
-// ทำความสะอาดข้อมูลสำหรับใช้เป็นชื่อโฟลเดอร์
 function normalizeCustomerFolderName(value, fallback = "") {
     const normalized = String(value ?? "")
         .trim()
@@ -114,6 +128,64 @@ function validatePositiveInteger(value, fieldName) {
     return number;
 }
 
+function validateYear(value) {
+    const year = String(value || "").trim();
+
+    if (!/^\d{4}$/.test(year)) {
+        throw new Error("Invalid year. Expected YYYY");
+    }
+
+    return year;
+}
+
+function validateMonthFolder(value) {
+    const month = String(value || "").trim();
+
+    if (!MONTH_NAMES.includes(month)) {
+        throw new Error(
+            "Invalid month folder. Expected format such as 10_October"
+        );
+    }
+
+    return month;
+}
+
+// ============================================================
+// Google Drive Request Helper
+// ============================================================
+
+async function sendGoogleDriveRequest(payload, errorPrefix) {
+    validateGoogleDriveConfig();
+
+    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            ...payload,
+            token: GOOGLE_DRIVE_UPLOAD_TOKEN
+        }),
+        signal: AbortSignal.timeout(60000)
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `${errorPrefix}: HTTP ${response.status}`
+        );
+    }
+
+    const result = await response.json();
+
+    if (!result.success) {
+        throw new Error(
+            result.message || `${errorPrefix}: Unknown error`
+        );
+    }
+
+    return result;
+}
+
 // ============================================================
 // Upload Meter Image to Google Drive
 // ============================================================
@@ -160,7 +232,6 @@ export async function uploadMeterImageToGoogleDrive({
 
     const payload = {
         action: "uploadMeterImage",
-        token: GOOGLE_DRIVE_UPLOAD_TOKEN,
 
         fileName: safeFileName,
         mimeType,
@@ -185,29 +256,13 @@ export async function uploadMeterImageToGoogleDrive({
         fileName: safeFileName
     });
 
-    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(60000)
-    });
+    const result = await sendGoogleDriveRequest(
+        payload,
+        "Google Drive upload failed"
+    );
 
-    if (!response.ok) {
-        throw new Error(
-            `Google Drive upload HTTP error: ${response.status}`
-        );
-    }
-
-    const result = await response.json();
-
-    if (!result.success || !result.fileId) {
-        throw new Error(
-            `Google Drive upload failed: ${
-                result.message || "Unknown error"
-            }`
-        );
+    if (!result.fileId) {
+        throw new Error("Google Drive upload failed: Missing fileId");
     }
 
     console.log("Google Drive upload successful:", {
@@ -233,8 +288,6 @@ export async function uploadMeterImageToGoogleDrive({
 // ============================================================
 
 export async function getMeterImageFromGoogleDrive(fileId) {
-    validateGoogleDriveConfig();
-
     const normalizedFileId = String(fileId || "").trim();
 
     if (
@@ -244,30 +297,14 @@ export async function getMeterImageFromGoogleDrive(fileId) {
         throw new Error("Invalid Google Drive file ID");
     }
 
-    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            action: "getImage",
-            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
-            fileId: normalizedFileId
-        }),
-        signal: AbortSignal.timeout(60000)
-    });
+    const result = await sendGoogleDriveRequest({
+        action: "getImage",
+        fileId: normalizedFileId
+    }, "Google Drive image request failed");
 
-    if (!response.ok) {
+    if (!result.imageBase64) {
         throw new Error(
-            `Google Drive image request failed: HTTP ${response.status}`
-        );
-    }
-
-    const result = await response.json();
-
-    if (!result.success || !result.imageBase64) {
-        throw new Error(
-            result.message || "Unable to retrieve Google Drive image"
+            "Unable to retrieve Google Drive image"
         );
     }
 
@@ -291,6 +328,101 @@ export async function getMeterImageFromGoogleDrive(fileId) {
         buffer: imageBuffer,
         mimeType: result.mimeType,
         fileName: result.fileName || "meter-image"
+    };
+}
+
+// ============================================================
+// List Meter Images from Google Drive
+//
+// Folder structure:
+// ROOT / YEAR / MONTH / CUSTOMER / IMAGE
+//
+// ตัวอย่าง:
+// SmartVillage_MeterImages / 2026 / 11_November / CUSTOMER
+//
+// ไม่ใช้ CreatedAt จากฐานข้อมูล
+// ไม่อ่านโฟลเดอร์ รูปภาพ_ตุลาคม หรือ รูปภาพ_พฤศจิกายน
+// ============================================================
+
+export async function listMeterImagesFromGoogleDrive({
+    year,
+    month
+} = {}) {
+    const payload = {
+        action: "listMeterImages"
+    };
+
+    // ระบุปีได้ เช่น 2026
+    if (year !== undefined && year !== null && year !== "") {
+        payload.year = validateYear(year);
+    }
+
+    // ระบุเดือนตามชื่อโฟลเดอร์จริง เช่น 11_November
+    if (month !== undefined && month !== null && month !== "") {
+        payload.month = validateMonthFolder(month);
+    }
+
+    const result = await sendGoogleDriveRequest(
+        payload,
+        "Google Drive list images failed"
+    );
+
+    if (!Array.isArray(result.images)) {
+        throw new Error(
+            "Invalid response from Google Drive: images must be an array"
+        );
+    }
+
+    const images = result.images.map((image) => {
+        if (!image.fileId) {
+            throw new Error(
+                "Google Drive returned an image without fileId"
+            );
+        }
+
+        if (
+            image.mimeType &&
+            !ALLOWED_IMAGE_TYPES.includes(image.mimeType)
+        ) {
+            throw new Error(
+                `Unsupported image type for file ${image.fileId}`
+            );
+        }
+
+        return {
+            fileId: String(image.fileId),
+            fileName: String(image.fileName || ""),
+            mimeType: image.mimeType || null,
+
+            year: String(image.year || ""),
+            month: String(image.month || ""),
+
+            customerFolder: String(
+                image.customerFolder || ""
+            ),
+
+            folderPath: String(
+                image.folderPath || ""
+            ),
+
+            readingId: image.readingId || null,
+            attemptNo: image.attemptNo || null,
+
+            customerCode: image.customerCode || null,
+            customerName: image.customerName || null,
+            houseNo: image.houseNo || null
+        };
+    });
+
+    console.log("Google Drive meter images retrieved:", {
+        total: images.length,
+        year: payload.year || "all",
+        month: payload.month || "all"
+    });
+
+    return {
+        total: images.length,
+        images
     };
 }
 
@@ -351,7 +483,6 @@ export async function uploadPaymentSlipToGoogleDrive({
 
     const payload = {
         action: "uploadPaymentSlip",
-        token: GOOGLE_DRIVE_UPLOAD_TOKEN,
 
         fileName: safeFileName,
         mimeType,
@@ -375,28 +506,14 @@ export async function uploadPaymentSlipToGoogleDrive({
         fileName: safeFileName
     });
 
-    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(60000)
-    });
+    const result = await sendGoogleDriveRequest(
+        payload,
+        "Google Drive payment slip upload failed"
+    );
 
-    if (!response.ok) {
+    if (!result.fileId) {
         throw new Error(
-            `Google Drive payment slip upload HTTP error: ${response.status}`
-        );
-    }
-
-    const result = await response.json();
-
-    if (!result.success || !result.fileId) {
-        throw new Error(
-            `Google Drive payment slip upload failed: ${
-                result.message || "Unknown error"
-            }`
+            "Google Drive payment slip upload failed: Missing fileId"
         );
     }
 
@@ -425,41 +542,24 @@ export async function uploadPaymentSlipToGoogleDrive({
 // ============================================================
 
 export async function getPaymentSlipFromGoogleDrive(fileId) {
-    validateGoogleDriveConfig();
-
     const normalizedFileId = String(fileId || "").trim();
 
     if (
         !normalizedFileId ||
         normalizedFileId.length > 200
     ) {
-        throw new Error("Invalid Google Drive payment slip file ID");
-    }
-
-    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            action: "getPaymentSlip",
-            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
-            fileId: normalizedFileId
-        }),
-        signal: AbortSignal.timeout(60000)
-    });
-
-    if (!response.ok) {
         throw new Error(
-            `Google Drive payment slip request failed: HTTP ${response.status}`
+            "Invalid Google Drive payment slip file ID"
         );
     }
 
-    const result = await response.json();
+    const result = await sendGoogleDriveRequest({
+        action: "getPaymentSlip",
+        fileId: normalizedFileId
+    }, "Google Drive payment slip request failed");
 
-    if (!result.success || !result.imageBase64) {
+    if (!result.imageBase64) {
         throw new Error(
-            result.message ||
             "Unable to retrieve Google Drive payment slip"
         );
     }
@@ -489,22 +589,21 @@ export async function getPaymentSlipFromGoogleDrive(fileId) {
 
 // ============================================================
 // Delete Payment Slip from Google Drive
-// ลบเฉพาะสลิปที่ตรงกับ PaymentID ที่ระบุ
 // ============================================================
 
 export async function deletePaymentSlipFromGoogleDrive({
     fileId,
     paymentID
 }) {
-    validateGoogleDriveConfig();
-
     const normalizedFileId = String(fileId || "").trim();
 
     if (
         !normalizedFileId ||
         normalizedFileId.length > 200
     ) {
-        throw new Error("Invalid Google Drive payment slip file ID");
+        throw new Error(
+            "Invalid Google Drive payment slip file ID"
+        );
     }
 
     const normalizedPaymentID = validatePositiveInteger(
@@ -512,33 +611,11 @@ export async function deletePaymentSlipFromGoogleDrive({
         "paymentID"
     );
 
-    const response = await fetch(GOOGLE_DRIVE_UPLOAD_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            action: "deletePaymentSlip",
-            token: GOOGLE_DRIVE_UPLOAD_TOKEN,
-            fileId: normalizedFileId,
-            paymentID: normalizedPaymentID
-        }),
-        signal: AbortSignal.timeout(60000)
-    });
-
-    if (!response.ok) {
-        throw new Error(
-            `Google Drive payment slip delete HTTP error: ${response.status}`
-        );
-    }
-
-    const result = await response.json();
-
-    if (!result.success) {
-        throw new Error(
-            result.message || "Unable to delete payment slip"
-        );
-    }
+    const result = await sendGoogleDriveRequest({
+        action: "deletePaymentSlip",
+        fileId: normalizedFileId,
+        paymentID: normalizedPaymentID
+    }, "Google Drive payment slip delete failed");
 
     console.log("Payment slip deleted:", {
         paymentID: normalizedPaymentID,

@@ -6,30 +6,79 @@ import {
     getResidentBills,
     getResidentBillDetail,
     getResidentPayments,
-    submitResidentPayment
+    submitResidentPayment,
+    getResidentUsage,
+    getResidentUsageImageController
 } from "../controllers/residentController.js";
 
 import { upload } from "../middleware/upload.js";
 
 const router = express.Router();
 
-// Dashboard ลูกบ้าน
-router.get("/dashboard", getResidentDashboard);
+// ========================================
+// DASHBOARD ลูกบ้าน
+// ========================================
 
+router.get(
+    "/dashboard",
+    getResidentDashboard
+);
+
+// ========================================
 // รายการบิลของลูกบ้าน
-router.get("/bills", getResidentBills);
+// ========================================
 
+router.get(
+    "/bills",
+    getResidentBills
+);
+
+// ========================================
 // รายละเอียดบิล
-router.get("/bills/:billId", getResidentBillDetail);
+// ========================================
 
+router.get(
+    "/bills/:billId",
+    getResidentBillDetail
+);
+
+// ========================================
 // ประวัติการชำระเงิน
-router.get("/payments", getResidentPayments);
+// ========================================
 
+router.get(
+    "/payments",
+    getResidentPayments
+);
+
+// ========================================
 // แจ้งชำระเงินพร้อมแนบหลักฐาน
+// ========================================
+
 router.post(
     "/payments",
     upload.single("SlipImage"),
     submitResidentPayment
+);
+
+// ========================================
+// ประวัติการใช้น้ำ
+// GET /api/resident/usage
+// ========================================
+
+router.get(
+    "/usage",
+    getResidentUsage
+);
+
+// ========================================
+// รูปมิเตอร์ที่เจ้าหน้าที่ตรวจสอบยืนยันแล้ว
+// GET /api/resident/usage/:readingId/image
+// ========================================
+
+router.get(
+    "/usage/:readingId/image",
+    getResidentUsageImageController
 );
 
 export default router;

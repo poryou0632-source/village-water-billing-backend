@@ -1,4 +1,3 @@
-
 import { pool } from "../config/db.js";
 
 // ========================================
@@ -388,6 +387,7 @@ export async function finalizeResidentPayment(
     googleDriveFileID
 ) {
     const normalizedPaymentID = Number(paymentID);
+
     const normalizedFileID = String(
         googleDriveFileID || ""
     ).trim();
@@ -507,6 +507,124 @@ export async function finalizeResidentPayment(
     } finally {
         connection.release();
     }
+}
+
+// ========================================
+// GET RESIDENT WATER USAGE HISTORY
+//
+// แสดงเฉพาะรายการอ่านมิเตอร์ที่เจ้าหน้าที่
+// ยืนยันแล้ว (Confirmed)
+//
+// จำกัดข้อมูลด้วย CustomerID ของผู้ Login
+// ========================================
+
+export async function getResidentUsageHistory(customerID) {
+    const [rows] = await pool.query(
+        `
+        SELECT
+            mr.ReadingID,
+            mr.MeterID,
+            mr.ReadingMonth,
+            mr.PreviousReading,
+            mr.CurrentReading,
+            mr.UsageUnit,
+            mr.ReadingDate,
+            mr.Status,
+            m.Status AS MeterStatus,
+
+            (
+                SELECT mra.AttemptID
+
+                FROM meter_reading_attempts mra
+
+                WHERE
+                    mra.ReadingID = mr.ReadingID
+                    AND mra.IsSelected = 1
+                    AND mra.VerificationStatus = 'Verified'
+                    AND mra.GoogleDriveFileID IS NOT NULL
+                    AND mra.GoogleDriveFileID <> ''
+
+                ORDER BY
+                    mra.VerifiedAt DESC,
+                    mra.AttemptID DESC
+
+                LIMIT 1
+            ) AS VerifiedImageAttemptID
+
+        FROM meter_readings mr
+
+        INNER JOIN meters m
+            ON m.MeterID = mr.MeterID
+
+        WHERE
+            m.CustomerID = ?
+            AND mr.Status = 'Confirmed'
+
+        ORDER BY
+            mr.ReadingMonth DESC,
+            mr.ReadingID DESC
+        `,
+        [customerID]
+    );
+
+    return rows;
+}
+
+// ========================================
+// GET RESIDENT VERIFIED METER IMAGE
+//
+// คืน GoogleDriveFileID เฉพาะภาพที่ถูกเลือก
+// และยืนยันแล้ว
+//
+// ตรวจสอบเจ้าของ Reading ผ่าน meters.CustomerID
+// ========================================
+
+export async function getResidentUsageImage(
+    customerID,
+    readingID
+) {
+    const normalizedReadingID = Number(readingID);
+
+    if (
+        !Number.isInteger(normalizedReadingID) ||
+        normalizedReadingID <= 0
+    ) {
+        throw new Error("รหัสประวัติการใช้น้ำไม่ถูกต้อง");
+    }
+
+    const [rows] = await pool.query(
+        `
+        SELECT
+            mra.AttemptID,
+            mra.GoogleDriveFileID
+
+        FROM meter_readings mr
+
+        INNER JOIN meters m
+            ON m.MeterID = mr.MeterID
+
+        INNER JOIN meter_reading_attempts mra
+            ON mra.ReadingID = mr.ReadingID
+
+        WHERE
+            mr.ReadingID = ?
+            AND m.CustomerID = ?
+            AND mr.Status = 'Confirmed'
+            AND mra.IsSelected = 1
+            AND mra.VerificationStatus = 'Verified'
+            AND mra.GoogleDriveFileID IS NOT NULL
+            AND mra.GoogleDriveFileID <> ''
+
+        ORDER BY
+            mra.VerifiedAt DESC,
+            mra.AttemptID DESC
+
+        LIMIT 1
+        `,
+        [normalizedReadingID, customerID]
+    );
+
+    return rows[0] ?? null;
 }
 
 // ========================================

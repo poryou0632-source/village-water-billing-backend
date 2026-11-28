@@ -26,8 +26,50 @@ function toNumber(value) {
     return Number.isFinite(number) ? number : null;
 }
 
-function makeReferenceNo(billId, billingMonth) {
-    return `WTR${billingMonth.replace("-", "").substring(2)}-${billId}`;
+// ใช้ผลต่างค่าสัมบูรณ์ รองรับกรณีมิเตอร์หมุนกลับ
+function calculateUsage(previous, current) {
+    if (
+        previous === null ||
+        current === null ||
+        previous < 0 ||
+        current < 0
+    ) {
+        return null;
+    }
+
+    return Math.abs(current - previous);
+}
+
+function isValidUsage(previous, current, usage) {
+    if (
+        previous === null ||
+        current === null ||
+        usage === null
+    ) {
+        return false;
+    }
+
+    if (previous < 0 || current < 0 || usage < 0) {
+        return false;
+    }
+
+    const calculatedUsage = calculateUsage(
+        previous,
+        current
+    );
+
+    return (
+        calculatedUsage !== null &&
+        Math.abs(calculatedUsage - usage) <= 0.001
+    );
+}
+
+function formatLocalDate(date) {
+    return [
+        date.getFullYear(),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0")
+    ].join("-");
 }
 
 // =====================================
@@ -44,7 +86,10 @@ export async function generateBills(month) {
 
         const monthStart = `${month}-01`;
 
-        // 1. อ่านบิลที่มีอยู่แล้วของเดือนนี้
+        // ---------------------------------
+        // 1. อ่านบิลที่มีอยู่แล้วในเดือนนี้
+        // ---------------------------------
+
         const [existingBills] = await connection.query(
             `
             SELECT
@@ -76,7 +121,81 @@ export async function generateBills(month) {
             );
         }
 
-        // 2. ดึงข้อมูลมิเตอร์ที่ยืนยันแล้ว
+        // ---------------------------------
+        // 2. ตรวจสอบคำร้องเปลี่ยนมิเตอร์
+        // ---------------------------------
+        // Pending / NeedMoreInfo:
+        // ระงับบิลของลูกบ้านในเดือนที่เกี่ยวข้อง
+        //
+        // Approved แต่ข้อมูลไม่ครบ:
+        // ระงับบิลเช่นกัน
+        //
+        // Approved และข้อมูลครบ:
+        // ตรวจสอบเลขมิเตอร์เก่าและใหม่ต่อไป
+        //
+        // Rejected:
+        // ไม่ระงับบิลจากคำร้องนั้น
+        // ---------------------------------
+
+        const [blockedRequests] = await connection.query(
+            `
+            SELECT
+                r.RequestID,
+                r.ReadingID,
+                r.Status AS RequestStatus,
+                r.ReplacementDate,
+                r.NewMeterID,
+                r.ChangeConfirmedAt,
+                m.CustomerID,
+                mr.ReadingMonth
+
+            FROM meter_change_requests r
+
+            INNER JOIN meter_readings mr
+                ON mr.ReadingID = r.ReadingID
+
+            INNER JOIN meters m
+                ON m.MeterID = mr.MeterID
+
+            WHERE mr.ReadingMonth >= ?
+              AND mr.ReadingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+              AND (
+                    r.Status IN ('Pending', 'NeedMoreInfo')
+                    OR (
+                        r.Status = 'Approved'
+                        AND (
+                            r.NewMeterID IS NULL
+                            OR r.ReplacementDate IS NULL
+                            OR r.ChangeConfirmedAt IS NULL
+                        )
+                    )
+              )
+
+            FOR UPDATE
+            `,
+            [monthStart, monthStart]
+        );
+
+        const blockedCustomers = new Map();
+
+        for (const request of blockedRequests) {
+            const customerID = String(request.CustomerID);
+
+            if (!blockedCustomers.has(customerID)) {
+                blockedCustomers.set(customerID, []);
+            }
+
+            blockedCustomers.get(customerID).push({
+                requestID: request.RequestID,
+                readingID: request.ReadingID,
+                status: request.RequestStatus
+            });
+        }
+
+        // ---------------------------------
+        // 3. ดึงรายการอ่านมิเตอร์ที่ยืนยันแล้ว
+        // ---------------------------------
+
         const [readings] = await connection.query(
             `
             SELECT
@@ -87,40 +206,72 @@ export async function generateBills(month) {
                 mr.CurrentReading,
                 mr.UsageUnit,
                 mr.Status AS ReadingStatus,
+
                 m.CustomerID,
                 c.Status AS CustomerStatus,
-                m.Status AS MeterStatus
+                m.Status AS MeterStatus,
+
+                r.RequestID AS ChangeRequestID,
+                r.ReadingID AS OldReadingID,
+                r.ReplacementDate,
+                r.OldFinalReadingKnown,
+                r.OldFinalReading,
+                r.NewInitialReading,
+
+                oldMr.MeterID AS OldMeterID,
+                oldMr.PreviousReading AS OldPreviousReading,
+                oldMr.CurrentReading AS OldCurrentReading,
+                oldMr.UsageUnit AS OldRecordedUsage,
+                oldMr.Status AS OldReadingStatus,
+
+                oldM.CustomerID AS OldCustomerID
+
             FROM meter_readings mr
+
             INNER JOIN meters m
                 ON m.MeterID = mr.MeterID
+
             INNER JOIN customers c
                 ON c.CustomerID = m.CustomerID
+
+            LEFT JOIN meter_change_requests r
+                ON r.NewMeterID = mr.MeterID
+               AND r.Status = 'Approved'
+               AND r.ReplacementDate >= ?
+               AND r.ReplacementDate < DATE_ADD(?, INTERVAL 1 MONTH)
+               AND r.ChangeConfirmedAt IS NOT NULL
+
+            LEFT JOIN meter_readings oldMr
+                ON oldMr.ReadingID = r.ReadingID
+
+            LEFT JOIN meters oldM
+                ON oldM.MeterID = oldMr.MeterID
+
             WHERE mr.ReadingMonth >= ?
               AND mr.ReadingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
-              AND mr.Status = 'Verified'
+              AND mr.Status = 'Confirmed'
               AND c.Status = 'Active'
               AND m.Status = 'Active'
+
             ORDER BY mr.ReadingID
+
             FOR UPDATE
             `,
-            [monthStart, monthStart]
+            [
+                monthStart,
+                monthStart,
+                monthStart,
+                monthStart
+            ]
         );
 
-        if (readings.length === 0) {
-            throw new Error(
-                "ไม่พบข้อมูลมิเตอร์สถานะ Verified ที่พร้อมสร้างบิล"
-            );
-        }
+        // ---------------------------------
+        // 4. วันที่ออกบิลและวันครบกำหนด
+        // ---------------------------------
 
-        // 3. วันที่ออกบิลและวันครบกำหนดชำระ
-        // ใช้วันปัจจุบันตามเวลาท้องถิ่นของ Backend
         const now = new Date();
 
-        const issueDate = [
-            now.getFullYear(),
-            String(now.getMonth() + 1).padStart(2, "0"),
-            String(now.getDate()).padStart(2, "0")
-        ].join("-");
+        const issueDate = formatLocalDate(now);
 
         const due = new Date(
             now.getFullYear(),
@@ -128,23 +279,59 @@ export async function generateBills(month) {
             now.getDate() + 5
         );
 
-        const dueDate = [
-            due.getFullYear(),
-            String(due.getMonth() + 1).padStart(2, "0"),
-            String(due.getDate()).padStart(2, "0")
-        ].join("-");
+        const dueDate = formatLocalDate(due);
 
-        // 4. ซิงก์บิลทีละรายการ
+        // ---------------------------------
+        // 5. เตรียมตัวนับผลลัพธ์
+        // ---------------------------------
+
         let created = 0;
         let updated = 0;
         let unchanged = 0;
 
         const skipped = [];
+
+        // เพิ่มรายการที่มีคำร้องค้างอยู่ในผลลัพธ์
+        for (const [customerID, requests] of blockedCustomers) {
+            for (const request of requests) {
+                skipped.push({
+                    readingID: request.readingID,
+                    customerID,
+                    changeRequestID: request.requestID,
+                    reason:
+                        `ระงับการออกบิล: คำร้องเปลี่ยนมิเตอร์มีสถานะ ${request.status}`
+                });
+            }
+
+            // แจ้งเตือนหากมีบิลเดิมอยู่แล้ว
+            const existingCustomerBill = existingBills.find(
+                bill => String(bill.CustomerID) === customerID
+            );
+
+            if (existingCustomerBill) {
+                skipped.push({
+                    customerID,
+                    billID: existingCustomerBill.BillID,
+                    reason:
+                        "พบใบแจ้งหนี้เดิมของลูกบ้านที่มีคำร้องเปลี่ยนมิเตอร์ค้างอยู่ ต้องตรวจสอบบิลเดิมก่อน"
+                });
+            }
+        }
+
         const seenCustomers = new Set();
+
+        // ---------------------------------
+        // 6. คำนวณและสร้างบิล
+        // ---------------------------------
 
         for (const reading of readings) {
             const readingID = String(reading.ReadingID);
             const customerID = String(reading.CustomerID);
+
+            // ระงับลูกบ้านที่มีคำร้องค้างอยู่
+            if (blockedCustomers.has(customerID)) {
+                continue;
+            }
 
             const previous = toNumber(
                 reading.PreviousReading
@@ -154,7 +341,7 @@ export async function generateBills(month) {
                 reading.CurrentReading
             );
 
-            const usage = toNumber(
+            const recordedUsage = toNumber(
                 reading.UsageUnit
             );
 
@@ -162,31 +349,134 @@ export async function generateBills(month) {
                 readingID
             );
 
-            // ตรวจสอบความถูกต้องของข้อมูลมิเตอร์
+            let usage = null;
+            let oldMeterUsage = 0;
+            let newMeterUsage = 0;
             let reason = null;
 
-            if (
-                previous === null ||
-                current === null ||
-                usage === null
-            ) {
-                reason = "ข้อมูลเลขมิเตอร์หรือปริมาณน้ำไม่ครบ";
-            } else if (
-                previous < 0 ||
-                current < 0 ||
-                usage < 0
-            ) {
-                reason = "พบค่ามิเตอร์หรือปริมาณน้ำติดลบ";
-            } else if (current < previous) {
-                reason = "เลขมิเตอร์ปัจจุบันน้อยกว่าเลขครั้งก่อน";
-            } else if (current - previous !== usage) {
-                reason = "UsageUnit ไม่ตรงกับผลต่างเลขมิเตอร์";
+            // =================================
+            // CASE A: เดือนที่มีการเปลี่ยนมิเตอร์
+            // =================================
+
+            if (reading.ChangeRequestID !== null) {
+                const oldFinalKnown =
+                    Number(reading.OldFinalReadingKnown) === 1;
+
+                const oldPrevious = toNumber(
+                    reading.OldPreviousReading
+                );
+
+                const oldFinal = toNumber(
+                    reading.OldFinalReading
+                );
+
+                const newInitial = toNumber(
+                    reading.NewInitialReading
+                );
+
+                // ต้องทราบเลขครั้งสุดท้ายของมิเตอร์เก่า
+                if (!oldFinalKnown || oldFinal === null) {
+                    reason =
+                        "ระงับบิล: ไม่ทราบเลขอ่านครั้งสุดท้ายของมิเตอร์เก่า";
+                }
+
+                else if (oldPrevious === null) {
+                    reason =
+                        "ระงับบิล: ไม่พบเลขอ่านครั้งก่อนของมิเตอร์เก่า";
+                }
+
+                else if (
+                    String(reading.OldCustomerID) !== customerID
+                ) {
+                    reason =
+                        "ระงับบิล: มิเตอร์เก่าและมิเตอร์ใหม่ไม่ได้เป็นของลูกบ้านรายเดียวกัน";
+                }
+
+                else if (
+                    oldPrevious < 0 ||
+                    oldFinal < 0
+                ) {
+                    reason =
+                        "ระงับบิล: เลขมิเตอร์เก่าไม่ถูกต้อง";
+                }
+
+                else if (
+                    newInitial === null ||
+                    newInitial < 0
+                ) {
+                    reason =
+                        "ระงับบิล: ไม่พบเลขเริ่มต้นมิเตอร์ใหม่";
+                }
+
+                else if (
+                    previous === null ||
+                    current === null ||
+                    recordedUsage === null
+                ) {
+                    reason =
+                        "ระงับบิล: ข้อมูลการอ่านมิเตอร์ใหม่ไม่ครบ";
+                }
+
+                else if (
+                    Math.abs(previous - newInitial) > 0.001
+                ) {
+                    reason =
+                        "ระงับบิล: เลขเริ่มต้นมิเตอร์ใหม่ไม่ตรงกับข้อมูลรายการอ่าน";
+                }
+
+                else if (
+                    !isValidUsage(previous, current, recordedUsage)
+                ) {
+                    reason =
+                        "ระงับบิล: ข้อมูลการใช้น้ำของมิเตอร์ใหม่ไม่ถูกต้อง";
+                }
+
+                else {
+                    // มิเตอร์เก่า: ใช้ผลต่างค่าสัมบูรณ์
+                    oldMeterUsage = Math.abs(
+                        oldFinal - oldPrevious
+                    );
+
+                    // มิเตอร์ใหม่: ใช้ผลต่างค่าสัมบูรณ์
+                    newMeterUsage = Math.abs(
+                        current - newInitial
+                    );
+
+                    // รวมปริมาณน้ำจากมิเตอร์ทั้งสอง
+                    usage = oldMeterUsage + newMeterUsage;
+                }
             }
 
+            // =================================
+            // CASE B: เดือนปกติ ไม่มีการเปลี่ยนมิเตอร์
+            // =================================
+
+            else {
+                if (
+                    !isValidUsage(
+                        previous,
+                        current,
+                        recordedUsage
+                    )
+                ) {
+                    reason =
+                        "ข้อมูลเลขมิเตอร์หรือปริมาณน้ำไม่ถูกต้อง";
+                } else {
+                    usage = calculateUsage(
+                        previous,
+                        current
+                    );
+
+                    newMeterUsage = usage;
+                }
+            }
+
+            // ข้อมูลไม่ถูกต้อง ห้ามสร้างบิล
             if (reason) {
                 skipped.push({
                     readingID: reading.ReadingID,
                     customerID: reading.CustomerID,
+                    changeRequestID: reading.ChangeRequestID,
                     reason
                 });
 
@@ -197,11 +487,13 @@ export async function generateBills(month) {
                 (usage * PRICE_PER_UNIT).toFixed(2)
             );
 
-            // 5. ถ้ามีบิลของ ReadingID นี้แล้ว
+            // ---------------------------------
+            // 7. ถ้ามีบิล ReadingID นี้แล้ว
+            // ---------------------------------
+
             if (existingBill) {
                 seenCustomers.add(customerID);
 
-                // ไม่เปลี่ยนบิลที่ไม่ใช่ Unpaid
                 if (existingBill.Status !== "Unpaid") {
                     unchanged++;
 
@@ -216,7 +508,6 @@ export async function generateBills(month) {
                     continue;
                 }
 
-                // อัปเดตเฉพาะเมื่อยอดหรือหน่วยเปลี่ยนจริง
                 const oldUsage = Number(
                     existingBill.UsageUnit
                 );
@@ -232,7 +523,8 @@ export async function generateBills(month) {
                     await connection.query(
                         `
                         UPDATE bills
-                        SET UsageUnit = ?,
+                        SET
+                            UsageUnit = ?,
                             Amount = ?,
                             UpdatedAt = CURRENT_TIMESTAMP
                         WHERE BillID = ?
@@ -253,7 +545,10 @@ export async function generateBills(month) {
                 continue;
             }
 
-            // 6. ป้องกันสร้างบิลอีกใบให้ลูกบ้านคนเดิม
+            // ---------------------------------
+            // 8. ป้องกันบิลซ้ำของลูกบ้าน
+            // ---------------------------------
+
             if (
                 customersWithBills.has(customerID) ||
                 seenCustomers.has(customerID)
@@ -268,7 +563,10 @@ export async function generateBills(month) {
                 continue;
             }
 
-            // 7. สร้างบิลใหม่
+            // ---------------------------------
+            // 9. สร้างบิลใหม่
+            // ---------------------------------
+
             await connection.query(
                 `
                 INSERT INTO bills (
@@ -312,6 +610,7 @@ export async function generateBills(month) {
             skippedCount: skipped.length,
             skipped
         };
+
     } catch (err) {
         await connection.rollback();
 
@@ -322,11 +621,11 @@ export async function generateBills(month) {
         }
 
         throw err;
+
     } finally {
         connection.release();
     }
 }
-
 
 // =====================================
 // GET /api/billing/export/pdf
@@ -341,12 +640,14 @@ export async function exportBillingPDF(month, res) {
         `
         SELECT
             b.BillID,
+
             CONCAT(
                 'WTR',
                 DATE_FORMAT(b.BillingMonth, '%y%m'),
                 '-',
                 b.BillID
             ) AS ReferenceNo,
+
             b.BillingMonth AS BillMonth,
             b.BillingMonth,
             b.UsageUnit,
@@ -356,20 +657,66 @@ export async function exportBillingPDF(month, res) {
             b.IssueDate,
             b.DueDate,
             b.Status,
+
             c.CustomerID,
             c.CustomerCode,
             c.CustomerName,
             c.HouseNo,
             c.Phone,
+
             mr.PreviousReading,
-            mr.CurrentReading
+            mr.CurrentReading,
+            mr.UsageUnit AS NewMeterUsage,
+
+            r.RequestID AS ChangeRequestID,
+            r.ReplacementDate,
+            r.OldFinalReadingKnown,
+            r.OldFinalReading,
+            r.NewInitialReading,
+
+            oldMr.PreviousReading AS OldPreviousReading,
+
+            CASE
+                WHEN r.RequestID IS NOT NULL
+                 AND r.OldFinalReadingKnown = 1
+                 AND r.OldFinalReading IS NOT NULL
+                 AND oldMr.PreviousReading IS NOT NULL
+                THEN ABS(
+                    r.OldFinalReading - oldMr.PreviousReading
+                )
+                ELSE NULL
+            END AS OldMeterUsage,
+
+            CASE
+                WHEN r.RequestID IS NOT NULL
+                THEN 1
+                ELSE 0
+            END AS IsMeterReplacement
+
         FROM bills b
+
         INNER JOIN customers c
             ON b.CustomerID = c.CustomerID
+
         INNER JOIN meter_readings mr
             ON b.ReadingID = mr.ReadingID
+
+        LEFT JOIN meter_change_requests r
+            ON r.NewMeterID = mr.MeterID
+           AND r.Status = 'Approved'
+           AND r.ReplacementDate >= DATE_FORMAT(b.BillingMonth, '%Y-%m-01')
+           AND r.ReplacementDate < DATE_ADD(
+                DATE_FORMAT(b.BillingMonth, '%Y-%m-01'),
+                INTERVAL 1 MONTH
+           )
+           AND r.ChangeConfirmedAt IS NOT NULL
+
+        LEFT JOIN meter_readings oldMr
+            ON oldMr.ReadingID = r.ReadingID
+
         WHERE b.BillingMonth >= ?
           AND b.BillingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+
         ORDER BY c.CustomerCode
         `,
         [monthStart, monthStart]
@@ -381,38 +728,52 @@ export async function exportBillingPDF(month, res) {
 
     const pdf = await generateInvoicePDF(bills);
 
-// แปลงข้อมูล PDF ให้เป็น Buffer ก่อนส่ง
-const pdfBuffer = Buffer.from(pdf);
+    const pdfBuffer = Buffer.from(pdf);
 
-if (
-    pdfBuffer.length < 5 ||
-    pdfBuffer.subarray(0, 5).toString() !== "%PDF-"
-) {
-    throw new Error("ไฟล์ PDF ที่สร้างขึ้นไม่ถูกต้อง");
+    if (
+        pdfBuffer.length < 5 ||
+        pdfBuffer.subarray(0, 5).toString() !== "%PDF-"
+    ) {
+        throw new Error("ไฟล์ PDF ที่สร้างขึ้นไม่ถูกต้อง");
+    }
+
+    res.status(200);
+
+    res.setHeader(
+        "Content-Type",
+        "application/pdf"
+    );
+
+    res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="Invoice-${month}.pdf"`
+    );
+
+    res.setHeader(
+        "Content-Length",
+        pdfBuffer.length
+    );
+
+    res.end(pdfBuffer);
 }
 
-res.status(200);
-res.setHeader("Content-Type", "application/pdf");
-res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="Invoice-${month}.pdf"`
-);
-res.setHeader("Content-Length", pdfBuffer.length);
-res.end(pdfBuffer);
-}
-
+// =====================================
+// GET /api/billing/:id
+// =====================================
 
 export async function getBillDetail(billId) {
     const [rows] = await pool.query(
         `
         SELECT
             b.BillID,
+
             CONCAT(
                 'WTR',
                 DATE_FORMAT(b.BillingMonth, '%y%m'),
                 '-',
                 b.BillID
             ) AS ReferenceNo,
+
             b.BillingMonth AS BillMonth,
             b.BillingMonth,
             b.UsageUnit,
@@ -422,19 +783,64 @@ export async function getBillDetail(billId) {
             b.IssueDate,
             b.DueDate,
             b.Status,
+
             c.CustomerID,
             c.CustomerCode,
             c.CustomerName,
             c.HouseNo,
             c.Phone,
+
             mr.MeterID,
             mr.PreviousReading,
-            mr.CurrentReading
+            mr.CurrentReading,
+            mr.UsageUnit AS NewMeterUsage,
+
+            r.RequestID AS ChangeRequestID,
+            r.ReplacementDate,
+            r.OldFinalReadingKnown,
+            r.OldFinalReading,
+            r.NewInitialReading,
+
+            oldMr.PreviousReading AS OldPreviousReading,
+
+            CASE
+                WHEN r.RequestID IS NOT NULL
+                 AND r.OldFinalReadingKnown = 1
+                 AND r.OldFinalReading IS NOT NULL
+                 AND oldMr.PreviousReading IS NOT NULL
+                THEN ABS(
+                    r.OldFinalReading - oldMr.PreviousReading
+                )
+                ELSE NULL
+            END AS OldMeterUsage,
+
+            CASE
+                WHEN r.RequestID IS NOT NULL
+                THEN 1
+                ELSE 0
+            END AS IsMeterReplacement
+
         FROM bills b
+
         INNER JOIN customers c
             ON b.CustomerID = c.CustomerID
+
         INNER JOIN meter_readings mr
             ON b.ReadingID = mr.ReadingID
+
+        LEFT JOIN meter_change_requests r
+            ON r.NewMeterID = mr.MeterID
+           AND r.Status = 'Approved'
+           AND r.ReplacementDate >= DATE_FORMAT(b.BillingMonth, '%Y-%m-01')
+           AND r.ReplacementDate < DATE_ADD(
+                DATE_FORMAT(b.BillingMonth, '%Y-%m-01'),
+                INTERVAL 1 MONTH
+           )
+           AND r.ChangeConfirmedAt IS NOT NULL
+
+        LEFT JOIN meter_readings oldMr
+            ON oldMr.ReadingID = r.ReadingID
+
         WHERE b.BillID = ?
         LIMIT 1
         `,
