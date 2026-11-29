@@ -1,4 +1,3 @@
-
 import {
     getResidentDashboardData,
     getResidentBills as fetchResidentBills,
@@ -8,7 +7,9 @@ import {
     finalizeResidentPayment,
     deleteResidentPaymentDraft,
     getResidentUsageHistory,
-    getResidentUsageImage
+    getResidentUsageImage,
+    getResidentProfile,
+    updateResidentProfile
 } from "../services/residentService.js";
 
 import {
@@ -16,6 +17,7 @@ import {
     deletePaymentSlipFromGoogleDrive,
     getMeterImageFromGoogleDrive
 } from "../services/googleDriveService.js";
+
 
 // ========================================
 // HELPER
@@ -33,6 +35,102 @@ function getCustomerID(req) {
 
     return customerID;
 }
+
+
+// ========================================
+// GET /api/resident/profile
+// ดึงข้อมูลบัญชีลูกบ้าน
+// ========================================
+
+export async function getResidentProfileController(req, res, next) {
+    try {
+        const customerID = getCustomerID(req);
+
+        if (!customerID) {
+            return res.status(403).json({
+                success: false,
+                message: "บัญชีนี้ยังไม่ได้เชื่อมโยงกับข้อมูลผู้ใช้น้ำ"
+            });
+        }
+
+        const profile = await getResidentProfile(customerID);
+
+        if (!profile) {
+            return res.status(404).json({
+                success: false,
+                message: "ไม่พบข้อมูลบัญชีลูกบ้าน"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: profile
+        });
+
+    } catch (err) {
+        next(err);
+    }
+}
+
+
+// ========================================
+// PUT /api/resident/profile
+// แก้ไขข้อมูลบัญชีลูกบ้าน
+// ========================================
+
+export async function updateResidentProfileController(req, res, next) {
+    try {
+        const customerID = getCustomerID(req);
+
+        if (!customerID) {
+            return res.status(403).json({
+                success: false,
+                message: "บัญชีนี้ยังไม่ได้เชื่อมโยงกับข้อมูลผู้ใช้น้ำ"
+            });
+        }
+
+        const {
+            CustomerName,
+            HouseNo,
+            Phone
+        } = req.body ?? {};
+
+        const updatedProfile = await updateResidentProfile(
+            customerID,
+            {
+                CustomerName,
+                HouseNo,
+                Phone
+            }
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "บันทึกข้อมูลส่วนตัวเรียบร้อยแล้ว",
+            data: updatedProfile
+        });
+
+    } catch (err) {
+        const clientErrors = [
+            "รหัสลูกบ้านไม่ถูกต้อง",
+            "กรุณากรอกชื่อ-นามสกุล",
+            "กรุณากรอกบ้านเลขที่",
+            "กรุณากรอกเบอร์โทรศัพท์",
+            "รูปแบบเบอร์โทรศัพท์ไม่ถูกต้อง",
+            "ไม่พบข้อมูลบัญชีลูกบ้าน"
+        ];
+
+        if (clientErrors.includes(err.message)) {
+            return res.status(400).json({
+                success: false,
+                message: err.message
+            });
+        }
+
+        next(err);
+    }
+}
+
 
 // ========================================
 // GET /api/resident/dashboard
@@ -60,6 +158,7 @@ export async function getResidentDashboard(req, res, next) {
     }
 }
 
+
 // ========================================
 // GET /api/resident/bills
 // ========================================
@@ -86,6 +185,7 @@ export async function getResidentBills(req, res, next) {
         next(err);
     }
 }
+
 
 // ========================================
 // GET /api/resident/bills/:billId
@@ -132,6 +232,7 @@ export async function getResidentBillDetail(req, res, next) {
     }
 }
 
+
 // ========================================
 // GET /api/resident/payments
 // ========================================
@@ -160,6 +261,7 @@ export async function getResidentPayments(req, res, next) {
         next(err);
     }
 }
+
 
 // ========================================
 // GET /api/resident/usage
@@ -193,6 +295,7 @@ export async function getResidentUsage(req, res, next) {
         next(err);
     }
 }
+
 
 // ========================================
 // GET /api/resident/usage/:readingId/image
@@ -278,6 +381,7 @@ export async function getResidentUsageImageController(
         next(err);
     }
 }
+
 
 // ========================================
 // POST /api/resident/payments

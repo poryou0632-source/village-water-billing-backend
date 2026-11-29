@@ -1,5 +1,105 @@
 import { pool } from "../config/db.js";
 
+
+// ========================================
+// GET RESIDENT PROFILE
+// ========================================
+
+export async function getResidentProfile(customerID) {
+    const normalizedCustomerID = Number(customerID);
+
+    if (!Number.isInteger(normalizedCustomerID) || normalizedCustomerID <= 0) {
+        throw new Error("รหัสลูกบ้านไม่ถูกต้อง");
+    }
+
+    const [rows] = await pool.query(
+        `
+        SELECT
+            CustomerID,
+            CustomerCode,
+            CustomerName,
+            HouseNo,
+            Phone
+        FROM customers
+        WHERE CustomerID = ?
+        LIMIT 1
+        `,
+        [normalizedCustomerID]
+    );
+
+    return rows[0] ?? null;
+}
+
+
+// ========================================
+// UPDATE RESIDENT PROFILE
+// ========================================
+
+export async function updateResidentProfile(customerID, data = {}) {
+    const normalizedCustomerID = Number(customerID);
+
+    if (!Number.isInteger(normalizedCustomerID) || normalizedCustomerID <= 0) {
+        throw new Error("รหัสลูกบ้านไม่ถูกต้อง");
+    }
+
+    const customerName = String(data.CustomerName ?? "").trim();
+    const houseNo = String(data.HouseNo ?? "").trim();
+    const phone = String(data.Phone ?? "").trim();
+
+    if (!customerName) {
+        throw new Error("กรุณากรอกชื่อ-นามสกุล");
+    }
+
+    if (!houseNo) {
+        throw new Error("กรุณากรอกบ้านเลขที่");
+    }
+
+    if (!phone) {
+        throw new Error("กรุณากรอกเบอร์โทรศัพท์");
+    }
+
+    // อนุญาตตัวเลข ช่องว่าง เครื่องหมาย + - และวงเล็บ
+    // ตรวจสอบจำนวนตัวเลขจริง 9-15 หลัก
+    const phoneDigits = phone.replace(/\D/g, "");
+
+    if (
+        !/^[0-9+\-()\s]+$/.test(phone) ||
+        phoneDigits.length < 9 ||
+        phoneDigits.length > 15
+    ) {
+        throw new Error("รูปแบบเบอร์โทรศัพท์ไม่ถูกต้อง");
+    }
+
+    const [result] = await pool.query(
+        `
+        UPDATE customers
+        SET
+            CustomerName = ?,
+            HouseNo = ?,
+            Phone = ?
+        WHERE CustomerID = ?
+        `,
+        [
+            customerName,
+            houseNo,
+            phone,
+            normalizedCustomerID
+        ]
+    );
+
+    if (result.affectedRows === 0) {
+        const existingProfile = await getResidentProfile(normalizedCustomerID);
+
+        if (!existingProfile) {
+            throw new Error("ไม่พบข้อมูลบัญชีลูกบ้าน");
+        }
+    }
+
+    return await getResidentProfile(normalizedCustomerID);
+}
+
+
+
 // ========================================
 // DASHBOARD
 // ========================================
@@ -73,6 +173,7 @@ export async function getResidentDashboardData(customerID) {
     };
 }
 
+
 // ========================================
 // GET RESIDENT BILLS
 // ========================================
@@ -104,6 +205,7 @@ export async function getResidentBills(customerID) {
 
     return rows;
 }
+
 
 // ========================================
 // GET RESIDENT BILL DETAIL
@@ -154,6 +256,7 @@ export async function getResidentBillDetail(
     return rows[0] ?? null;
 }
 
+
 // ========================================
 // GET RESIDENT PAYMENT HISTORY
 // ========================================
@@ -194,6 +297,7 @@ export async function getResidentPaymentHistory(
 
     return rows;
 }
+
 
 // ========================================
 // CREATE RESIDENT PAYMENT DRAFT
@@ -373,6 +477,7 @@ export async function createResidentPaymentDraft(
     }
 }
 
+
 // ========================================
 // FINALIZE RESIDENT PAYMENT
 //
@@ -509,6 +614,7 @@ export async function finalizeResidentPayment(
     }
 }
 
+
 // ========================================
 // GET RESIDENT WATER USAGE HISTORY
 //
@@ -570,6 +676,7 @@ export async function getResidentUsageHistory(customerID) {
     return rows;
 }
 
+
 // ========================================
 // GET RESIDENT VERIFIED METER IMAGE
 //
@@ -626,6 +733,7 @@ export async function getResidentUsageImage(
 
     return rows[0] ?? null;
 }
+
 
 // ========================================
 // DELETE PAYMENT DRAFT
