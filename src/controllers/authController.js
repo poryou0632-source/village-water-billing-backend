@@ -1,6 +1,8 @@
+// src/controllers/authController.js
 
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { randomUUID } from "crypto";
 import { pool } from "../config/db.js";
 
 // ==========================================
@@ -275,6 +277,7 @@ export async function register(req, res) {
 // ==========================================
 // เข้าสู่ระบบ Username / Password
 // POST /api/auth/login
+// สร้าง Session แยกใหม่ทุกครั้งที่เข้าสู่ระบบ
 // ==========================================
 export async function login(req, res) {
     try {
@@ -330,10 +333,46 @@ export async function login(req, res) {
             });
         }
 
+        // สร้าง Session ID ใหม่ทุกครั้งที่ Login
+        // รองรับการ Login หลายอุปกรณ์พร้อมกัน
+        const sessionId = randomUUID();
+
+        // บันทึกข้อมูลอุปกรณ์จาก User-Agent
+        const deviceInfo = String(
+            req.headers["user-agent"] || "Unknown device"
+        ).slice(0, 255);
+
+        // บันทึก Session ลงฐานข้อมูล
+        // กำหนด Idle Timeout เริ่มต้น 15 นาที
+        await pool.execute(
+            `INSERT INTO user_sessions
+                (
+                    SessionID,
+                    UserID,
+                    DeviceInfo,
+                    LastActivityAt,
+                    ExpiresAt
+                )
+             VALUES (
+                ?,
+                ?,
+                ?,
+                CURRENT_TIMESTAMP,
+                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 15 MINUTE)
+             )`,
+            [
+                sessionId,
+                user.UserID,
+                deviceInfo
+            ]
+        );
+
+        // เพิ่ม Session ID ลงใน JWT
         const token = jwt.sign(
             {
                 sub: String(user.UserID),
-                role: user.Role
+                role: user.Role,
+                sid: sessionId
             },
             process.env.JWT_SECRET,
             {
@@ -346,6 +385,10 @@ export async function login(req, res) {
         return res.json({
             message: "เข้าสู่ระบบสำเร็จ",
             token,
+            session: {
+                SessionID: sessionId,
+                IdleTimeoutMinutes: 15
+            },
             user: {
                 UserID: user.UserID,
                 CustomerID: user.CustomerID,
@@ -359,6 +402,187 @@ export async function login(req, res) {
 
         return res.status(500).json({
             message: "เกิดข้อผิดพลาดในการเข้าสู่ระบบ"
+        });
+    }
+}
+
+// ==========================================
+// ตรวจสอบสถานะ Session
+// GET /api/auth/session
+// ==========================================
+export async function getSession(req, res) {
+    try {
+        const sessionId = req.user?.SessionID;
+        const userId = req.user?.UserID;
+
+        if (!sessionId || !userId) {
+            return res.status(401).json({
+                message: "ไม่พบข้อมูล Session",
+                code: "SESSION_INVALID"
+            });
+        }
+
+        const [sessions] = await pool.execute(
+            `SELECT
+                SessionID,
+                LastActivityAt,
+                ExpiresAt,
+                GREATEST(
+                    0,
+                    TIMESTAMPDIFF(
+                        SECOND,
+                        CURRENT_TIMESTAMP,
+                        ExpiresAt
+                    )
+                ) AS RemainingSeconds
+             FROM user_sessions
+             WHERE SessionID = ?
+               AND UserID = ?
+               AND RevokedAt IS NULL
+               AND ExpiresAt > CURRENT_TIMESTAMP
+             LIMIT 1`,
+            [sessionId, userId]
+        );
+
+        if (sessions.length === 0) {
+            return res.status(401).json({
+                message: "Session หมดอายุหรือถูกยกเลิกแล้ว กรุณาเข้าสู่ระบบใหม่",
+                code: "SESSION_EXPIRED"
+            });
+        }
+
+        return res.json({
+            active: true,
+            session: sessions[0]
+        });
+
+    } catch (error) {
+        console.error("Get session error:", error);
+
+        return res.status(500).json({
+            message: "ไม่สามารถตรวจสอบ Session ได้"
+        });
+    }
+}
+
+// ==========================================
+// ต่ออายุ Session อีก 15 นาที
+// POST /api/auth/session/extend
+// ต่อได้เฉพาะ Session ที่ยังไม่หมดอายุ
+// ==========================================
+export async function extendSession(req, res) {
+    try {
+        const sessionId = req.user?.SessionID;
+        const userId = req.user?.UserID;
+
+        if (!sessionId || !userId) {
+            return res.status(401).json({
+                message: "ไม่พบข้อมูล Session",
+                code: "SESSION_INVALID"
+            });
+        }
+
+        const [result] = await pool.execute(
+            `UPDATE user_sessions
+             SET
+                LastActivityAt = CURRENT_TIMESTAMP,
+                ExpiresAt = DATE_ADD(
+                    CURRENT_TIMESTAMP,
+                    INTERVAL 15 MINUTE
+                )
+             WHERE SessionID = ?
+               AND UserID = ?
+               AND RevokedAt IS NULL
+               AND ExpiresAt > CURRENT_TIMESTAMP`,
+            [sessionId, userId]
+        );
+
+        if (result.affectedRows !== 1) {
+            return res.status(401).json({
+                message: "Session หมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่",
+                code: "SESSION_EXPIRED"
+            });
+        }
+
+        const [sessions] = await pool.execute(
+            `SELECT
+                SessionID,
+                LastActivityAt,
+                ExpiresAt,
+                GREATEST(
+                    0,
+                    TIMESTAMPDIFF(
+                        SECOND,
+                        CURRENT_TIMESTAMP,
+                        ExpiresAt
+                    )
+                ) AS RemainingSeconds
+             FROM user_sessions
+             WHERE SessionID = ?
+               AND UserID = ?
+               AND RevokedAt IS NULL
+             LIMIT 1`,
+            [sessionId, userId]
+        );
+
+        if (sessions.length === 0) {
+            return res.status(401).json({
+                message: "ไม่พบ Session กรุณาเข้าสู่ระบบใหม่",
+                code: "SESSION_INVALID"
+            });
+        }
+
+        return res.json({
+            message: "ต่ออายุ Session สำเร็จ",
+            active: true,
+            session: sessions[0]
+        });
+
+    } catch (error) {
+        console.error("Extend session error:", error);
+
+        return res.status(500).json({
+            message: "ไม่สามารถต่ออายุ Session ได้"
+        });
+    }
+}
+
+// ==========================================
+// Logout เฉพาะอุปกรณ์ปัจจุบัน
+// POST /api/auth/logout
+// ==========================================
+export async function logout(req, res) {
+    try {
+        const sessionId = req.user?.SessionID;
+        const userId = req.user?.UserID;
+
+        if (!sessionId || !userId) {
+            return res.status(401).json({
+                message: "ไม่พบข้อมูล Session",
+                code: "SESSION_INVALID"
+            });
+        }
+
+        const [result] = await pool.execute(
+            `UPDATE user_sessions
+             SET RevokedAt = CURRENT_TIMESTAMP
+             WHERE SessionID = ?
+               AND UserID = ?
+               AND RevokedAt IS NULL`,
+            [sessionId, userId]
+        );
+
+        return res.json({
+            success: true,
+            message: "ออกจากระบบสำเร็จ",
+            revoked: result.affectedRows > 0
+        });
+
+    } catch (error) {
+        console.error("Logout error:", error);
+
+        return res.status(500).json({
+            message: "ไม่สามารถออกจากระบบได้"
         });
     }
 }

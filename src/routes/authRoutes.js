@@ -1,9 +1,13 @@
+// src/routes/authRoutes.js
 
 import express from "express";
 
 import {
     register,
     login,
+    getSession,
+    extendSession,
+    logout,
     getPendingRequests,
     reviewRegistrationRequest,
     getRegistrationRequestById
@@ -37,6 +41,31 @@ router.post("/register", register);
 router.post("/login", login);
 
 // ========================================
+// SESSION MANAGEMENT
+// ========================================
+
+// ตรวจสอบสถานะ Session
+router.get(
+    "/session",
+    requireAuth,
+    getSession
+);
+
+// ต่ออายุ Session อีก 15 นาที
+router.post(
+    "/session/extend",
+    requireAuth,
+    extendSession
+);
+
+// ออกจากระบบเฉพาะอุปกรณ์ปัจจุบัน
+router.post(
+    "/logout",
+    requireAuth,
+    logout
+);
+
+// ========================================
 // ADMIN: REGISTRATION MANAGEMENT
 // ========================================
 
@@ -57,7 +86,6 @@ router.get(
 );
 
 // อนุมัติหรือปฏิเสธคำขอสมัครสมาชิก
-// เมื่ออนุมัติ Backend จะสร้างบัญชีลูกบ้านทันที
 router.patch(
     "/admin/registration-requests/:requestId/review",
     requireAuth,
