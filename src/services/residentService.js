@@ -1,4 +1,7 @@
+
 import { pool } from "../config/db.js";
+import promptpay from "promptpay-qr";
+import QRCode from "qrcode";
 
 
 // ========================================
@@ -58,8 +61,6 @@ export async function updateResidentProfile(customerID, data = {}) {
         throw new Error("กรุณากรอกเบอร์โทรศัพท์");
     }
 
-    // อนุญาตตัวเลข ช่องว่าง เครื่องหมาย + - และวงเล็บ
-    // ตรวจสอบจำนวนตัวเลขจริง 9-15 หลัก
     const phoneDigits = phone.replace(/\D/g, "");
 
     if (
@@ -97,7 +98,6 @@ export async function updateResidentProfile(customerID, data = {}) {
 
     return await getResidentProfile(normalizedCustomerID);
 }
-
 
 
 // ========================================
@@ -258,6 +258,164 @@ export async function getResidentBillDetail(
 
 
 // ========================================
+// GENERATE RESIDENT PROMPTPAY QR
+//
+// GET /api/resident/bills/:billId/qr
+//
+// - ตรวจสอบเจ้าของบิล
+// - ตรวจสอบสถานะบิล
+// - ใช้ยอดเงินจากฐานข้อมูล
+// - สร้าง QR PromptPay แบบระบุยอดเงิน
+// - ส่งกลับเป็น QRDataURL
+// ========================================
+
+export async function getResidentBillQR(
+    customerID,
+    billID
+) {
+    const normalizedCustomerID = Number(customerID);
+    const normalizedBillID = Number(billID);
+
+    if (
+        !Number.isSafeInteger(normalizedCustomerID) ||
+        normalizedCustomerID <= 0
+    ) {
+        throw new Error("รหัสลูกบ้านไม่ถูกต้อง");
+    }
+
+    if (
+        !Number.isSafeInteger(normalizedBillID) ||
+        normalizedBillID <= 0
+    ) {
+        throw new Error("รหัสบิลไม่ถูกต้อง");
+    }
+
+    // อ่านหมายเลข PromptPay จาก Backend .env
+    const promptPayPhone = String(
+        process.env.PROMPTPAY_PHONE ?? ""
+    ).replace(/\D/g, "");
+
+    if (!promptPayPhone) {
+        throw new Error(
+            "ไม่พบข้อมูล PromptPay ของหน่วยงาน"
+        );
+    }
+
+    // สำหรับการตั้งค่าแบบเบอร์โทรศัพท์ PromptPay
+    if (!/^0\d{9}$/.test(promptPayPhone)) {
+        throw new Error(
+            "รูปแบบหมายเลข PromptPay ไม่ถูกต้อง"
+        );
+    }
+
+    // ตรวจสอบว่าบิลเป็นของลูกบ้านที่ Login อยู่จริง
+    const [billRows] = await pool.query(
+        `
+        SELECT
+            BillID,
+            CustomerID,
+            BillingMonth,
+            Amount,
+            DueDate,
+            Status
+
+        FROM bills
+
+        WHERE
+            BillID = ?
+            AND CustomerID = ?
+
+        LIMIT 1
+        `,
+        [
+            normalizedBillID,
+            normalizedCustomerID
+        ]
+    );
+
+    const bill = billRows[0];
+
+    // ไม่พบบิลหรือไม่ใช่เจ้าของบิล
+    if (!bill) {
+        return null;
+    }
+
+    // อนุญาตเฉพาะบิลที่ยังไม่ได้ชำระ
+    if (bill.Status !== "Unpaid") {
+        throw new Error(
+            "บิลนี้ไม่อยู่ในสถานะที่สามารถสร้าง QR ได้"
+        );
+    }
+
+    // ใช้ยอดเงินจริงจากฐานข้อมูลเท่านั้น
+    const amount = Number(bill.Amount);
+
+    if (
+        !Number.isFinite(amount) ||
+        amount <= 0
+    ) {
+        throw new Error(
+            "ยอดเงินในใบแจ้งหนี้ไม่ถูกต้อง"
+        );
+    }
+
+    // ปัดเป็นทศนิยม 2 ตำแหน่ง
+    const paymentAmount = Number(amount.toFixed(2));
+
+    try {
+        // สร้าง PromptPay Payload
+        // promptpay-qr ใช้ฟังก์ชันโดยตรง
+        const payload = promptpay(
+            promptPayPhone,
+            {
+                amount: paymentAmount
+            }
+        );
+
+        // ตรวจสอบผลลัพธ์ก่อนนำไปสร้าง QR
+        if (
+            typeof payload !== "string" ||
+            !payload.trim()
+        ) {
+            throw new Error(
+                "ไม่สามารถสร้าง PromptPay Payload ได้"
+            );
+        }
+
+        // แปลง Payload เป็น QR Code รูปภาพ
+        const qrDataURL = await QRCode.toDataURL(
+            payload,
+            {
+                errorCorrectionLevel: "M",
+                type: "image/png",
+                width: 400,
+                margin: 2
+            }
+        );
+
+        return {
+            BillID: Number(bill.BillID),
+            BillingMonth: bill.BillingMonth,
+            Amount: paymentAmount,
+            DueDate: bill.DueDate,
+            Status: bill.Status,
+            QRDataURL: qrDataURL
+        };
+
+    } catch (err) {
+        console.error(
+            "Generate PromptPay QR Error:",
+            err.message
+        );
+
+        throw new Error(
+            "ไม่สามารถสร้าง QR PromptPay ได้"
+        );
+    }
+}
+
+
+// ========================================
 // GET RESIDENT PAYMENT HISTORY
 // ========================================
 
@@ -340,7 +498,6 @@ export async function createResidentPaymentDraft(
     try {
         await connection.beginTransaction();
 
-        // ตรวจสอบบิลและข้อมูลลูกบ้าน
         const [billRows] = await connection.query(
             `
             SELECT
@@ -423,7 +580,6 @@ export async function createResidentPaymentDraft(
         }
 
         // สร้างรายการ Pending ก่อนอัปโหลด
-        // SlipPath ใช้ค่าว่างเพื่อไม่เก็บ File ID ซ้ำ
         const [result] = await connection.query(
             `
             INSERT INTO payments (
@@ -516,7 +672,6 @@ export async function finalizeResidentPayment(
     try {
         await connection.beginTransaction();
 
-        // ตรวจสอบรายการชำระเงิน
         const [paymentRows] = await connection.query(
             `
             SELECT
@@ -545,7 +700,6 @@ export async function finalizeResidentPayment(
             );
         }
 
-        // บันทึก Google Drive File ID
         const [updatePayment] = await connection.query(
             `
             UPDATE payments
@@ -570,7 +724,6 @@ export async function finalizeResidentPayment(
             );
         }
 
-        // เปลี่ยนสถานะบิลหลังมีหลักฐานแล้วเท่านั้น
         const [updateBill] = await connection.query(
             `
             UPDATE bills
@@ -620,8 +773,6 @@ export async function finalizeResidentPayment(
 //
 // แสดงเฉพาะรายการอ่านมิเตอร์ที่เจ้าหน้าที่
 // ยืนยันแล้ว (Confirmed)
-//
-// จำกัดข้อมูลด้วย CustomerID ของผู้ Login
 // ========================================
 
 export async function getResidentUsageHistory(customerID) {
@@ -679,11 +830,6 @@ export async function getResidentUsageHistory(customerID) {
 
 // ========================================
 // GET RESIDENT VERIFIED METER IMAGE
-//
-// คืน GoogleDriveFileID เฉพาะภาพที่ถูกเลือก
-// และยืนยันแล้ว
-//
-// ตรวจสอบเจ้าของ Reading ผ่าน meters.CustomerID
 // ========================================
 
 export async function getResidentUsageImage(
@@ -738,7 +884,6 @@ export async function getResidentUsageImage(
 // ========================================
 // DELETE PAYMENT DRAFT
 //
-// ใช้เมื่ออัปโหลด Google Drive ไม่สำเร็จ
 // ลบเฉพาะรายการ Pending ที่ยังไม่มี File ID
 // ========================================
 

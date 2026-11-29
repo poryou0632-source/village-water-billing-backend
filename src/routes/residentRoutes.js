@@ -1,9 +1,11 @@
+
 import express from "express";
 
 import {
     getResidentDashboard,
     getResidentBills,
     getResidentBillDetail,
+    getResidentBillQRController,
     getResidentPayments,
     submitResidentPayment,
     getResidentUsage,
@@ -19,6 +21,7 @@ const router = express.Router();
 
 // ========================================
 // DASHBOARD ลูกบ้าน
+// GET /api/resident/dashboard
 // ========================================
 
 router.get(
@@ -51,6 +54,7 @@ router.put(
 
 // ========================================
 // รายการบิลของลูกบ้าน
+// GET /api/resident/bills
 // ========================================
 
 router.get(
@@ -61,6 +65,7 @@ router.get(
 
 // ========================================
 // รายละเอียดบิล
+// GET /api/resident/bills/:billId
 // ========================================
 
 router.get(
@@ -70,7 +75,23 @@ router.get(
 
 
 // ========================================
+// สร้าง QR PromptPay สำหรับชำระค่าน้ำ
+// GET /api/resident/bills/:billId/qr
+//
+// - ตรวจสอบว่าเป็นบิลของลูกบ้านที่ Login
+// - ใช้ยอดเงินจากฐานข้อมูล
+// - สร้าง QR ตามยอดเงินจริงของบิล
+// ========================================
+
+router.get(
+    "/bills/:billId/qr",
+    getResidentBillQRController
+);
+
+
+// ========================================
 // ประวัติการชำระเงิน
+// GET /api/resident/payments
 // ========================================
 
 router.get(
@@ -81,6 +102,7 @@ router.get(
 
 // ========================================
 // แจ้งชำระเงินพร้อมแนบหลักฐาน
+// POST /api/resident/payments
 // ========================================
 
 router.post(

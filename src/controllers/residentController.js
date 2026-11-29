@@ -1,7 +1,9 @@
+
 import {
     getResidentDashboardData,
     getResidentBills as fetchResidentBills,
     getResidentBillDetail as fetchResidentBillDetail,
+    getResidentBillQR,
     getResidentPaymentHistory,
     createResidentPaymentDraft,
     finalizeResidentPayment,
@@ -189,6 +191,7 @@ export async function getResidentBills(req, res, next) {
 
 // ========================================
 // GET /api/resident/bills/:billId
+// รายละเอียดบิล
 // ========================================
 
 export async function getResidentBillDetail(req, res, next) {
@@ -234,7 +237,81 @@ export async function getResidentBillDetail(req, res, next) {
 
 
 // ========================================
+// GET /api/resident/bills/:billId/qr
+//
+// สร้าง QR PromptPay สำหรับชำระค่าน้ำ
+// - ตรวจสอบ CustomerID จากบัญชีที่ Login
+// - ตรวจสอบสิทธิ์เข้าถึงบิลใน Service
+// - ใช้ยอดเงินจากฐานข้อมูล
+// - ไม่รับยอดเงินจาก Frontend
+// ========================================
+
+export async function getResidentBillQRController(req, res, next) {
+    try {
+        const customerID = getCustomerID(req);
+        const billID = Number(req.params.billId);
+
+        if (!customerID) {
+            return res.status(403).json({
+                success: false,
+                message: "ไม่พบข้อมูลผู้ใช้น้ำของบัญชีนี้"
+            });
+        }
+
+        if (
+            !Number.isSafeInteger(billID) ||
+            billID <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "รหัสบิลไม่ถูกต้อง"
+            });
+        }
+
+        const qrData = await getResidentBillQR(
+            customerID,
+            billID
+        );
+
+        if (!qrData) {
+            return res.status(404).json({
+                success: false,
+                message: "ไม่พบบิลนี้ หรือคุณไม่มีสิทธิ์เข้าถึงบิล"
+            });
+        }
+
+        res.setHeader("Cache-Control", "private, no-store");
+
+        return res.status(200).json({
+            success: true,
+            message: "สร้าง QR PromptPay เรียบร้อยแล้ว",
+            data: qrData
+        });
+
+    } catch (err) {
+        const clientErrors = [
+            "บิลนี้ไม่อยู่ในสถานะที่สามารถสร้าง QR ได้",
+            "ไม่พบข้อมูล PromptPay ของหน่วยงาน",
+            "รูปแบบหมายเลข PromptPay ไม่ถูกต้อง",
+            "ยอดเงินในใบแจ้งหนี้ไม่ถูกต้อง",
+            "ไม่พบบิลนี้ หรือคุณไม่มีสิทธิ์เข้าถึงบิล"
+        ];
+
+        if (clientErrors.includes(err.message)) {
+            return res.status(400).json({
+                success: false,
+                message: err.message
+            });
+        }
+
+        next(err);
+    }
+}
+
+
+// ========================================
 // GET /api/resident/payments
+// ประวัติการชำระเงิน
 // ========================================
 
 export async function getResidentPayments(req, res, next) {
@@ -265,7 +342,6 @@ export async function getResidentPayments(req, res, next) {
 
 // ========================================
 // GET /api/resident/usage
-//
 // ประวัติการใช้น้ำของลูกบ้าน
 // แสดงเฉพาะ Reading ที่ Confirmed
 // ========================================
@@ -299,9 +375,7 @@ export async function getResidentUsage(req, res, next) {
 
 // ========================================
 // GET /api/resident/usage/:readingId/image
-//
-// เปิดดูรูปมิเตอร์ที่เจ้าหน้าที่เลือก
-// และตรวจสอบยืนยันแล้ว
+// เปิดดูรูปมิเตอร์ที่เจ้าหน้าที่ตรวจสอบยืนยันแล้ว
 // ========================================
 
 export async function getResidentUsageImageController(
@@ -330,7 +404,6 @@ export async function getResidentUsageImageController(
             });
         }
 
-        // ตรวจสอบสิทธิ์และสถานะรูปจาก Service
         const imageRecord = await getResidentUsageImage(
             customerID,
             readingID
@@ -343,7 +416,6 @@ export async function getResidentUsageImageController(
             });
         }
 
-        // ดึงรูปจาก Google Drive
         const image = await getMeterImageFromGoogleDrive(
             imageRecord.GoogleDriveFileID
         );
@@ -386,9 +458,9 @@ export async function getResidentUsageImageController(
 // ========================================
 // POST /api/resident/payments
 //
-// ขั้นตอน:
+// แจ้งชำระเงินพร้อมแนบหลักฐาน
 // 1. ตรวจสอบข้อมูลและไฟล์
-// 2. สร้างรายการ Pending เพื่อรับ PaymentID
+// 2. สร้างรายการ Pending
 // 3. อัปโหลดสลิปไป Google Drive
 // 4. บันทึก GoogleDriveFileID
 // 5. เปลี่ยนบิลเป็น PendingVerification
@@ -403,20 +475,12 @@ export async function submitResidentPayment(req, res, next) {
     let finalized = false;
 
     try {
-        // ------------------------------------
-        // 1. ตรวจสอบบัญชี
-        // ------------------------------------
-
         if (!customerID) {
             return res.status(403).json({
                 success: false,
                 message: "ไม่พบข้อมูลผู้ใช้น้ำของบัญชีนี้"
             });
         }
-
-        // ------------------------------------
-        // 2. ตรวจสอบไฟล์สลิป
-        // ------------------------------------
 
         if (!req.file) {
             return res.status(400).json({
@@ -448,18 +512,10 @@ export async function submitResidentPayment(req, res, next) {
             });
         }
 
-        // ------------------------------------
-        // 3. สร้างรายการ Pending
-        // ------------------------------------
-
         paymentDraft = await createResidentPaymentDraft(
             customerID,
             req.body
         );
-
-        // ------------------------------------
-        // 4. อัปโหลดสลิปไป Google Drive
-        // ------------------------------------
 
         uploadedFile = await uploadPaymentSlipToGoogleDrive({
             imageBuffer: req.file.buffer,
@@ -482,10 +538,6 @@ export async function submitResidentPayment(req, res, next) {
             );
         }
 
-        // ------------------------------------
-        // 5. บันทึก File ID และเปลี่ยนสถานะบิล
-        // ------------------------------------
-
         const result = await finalizeResidentPayment(
             customerID,
             paymentDraft.PaymentID,
@@ -493,10 +545,6 @@ export async function submitResidentPayment(req, res, next) {
         );
 
         finalized = true;
-
-        // ------------------------------------
-        // 6. ส่งผลลัพธ์กลับ Frontend
-        // ------------------------------------
 
         return res.status(201).json({
             success: true,
@@ -511,10 +559,7 @@ export async function submitResidentPayment(req, res, next) {
 
     } catch (err) {
 
-        // ------------------------------------
-        // 7. Cleanup เมื่อกระบวนการไม่สำเร็จ
-        // ------------------------------------
-
+        // Cleanup เมื่อกระบวนการไม่สำเร็จ
         if (paymentDraft && !finalized) {
             try {
                 const deleted = await deleteResidentPaymentDraft(
@@ -563,10 +608,6 @@ export async function submitResidentPayment(req, res, next) {
                 );
             }
         }
-
-        // ------------------------------------
-        // 8. จัดการข้อผิดพลาดจากข้อมูลผู้ใช้
-        // ------------------------------------
 
         const clientErrors = [
             "รหัสบิลไม่ถูกต้อง",
