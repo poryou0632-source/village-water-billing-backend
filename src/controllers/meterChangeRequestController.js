@@ -104,32 +104,110 @@ export async function listMeterChangeRequests(req, res, next) {
 // POST /api/meter-change-requests
 // =====================================
 
+
 export async function createMeterChangeRequest(req, res, next) {
     try {
         const ReadingID = Number(req.body.ReadingID);
+
+        const ChangeReason = text(req.body.ChangeReason);
+        const ReplacementDate = text(
+            req.body.ChangeDate || req.body.ReplacementDate
+        );
+
+        const OldReadingStatus = text(req.body.OldReadingStatus);
+
+        const OldFinalReadingKnown =
+            OldReadingStatus === "Readable" ||
+            req.body.OldFinalReadingKnown === true ||
+            req.body.OldFinalReadingKnown === 1 ||
+            req.body.OldFinalReadingKnown === "1";
+
+        const OldFinalReading = numericValue(
+            req.body.OldMeterFinalReading ??
+            req.body.OldFinalReading
+        );
+
+        const OldReadingNote = text(
+            req.body.OldReadingNote
+        );
+
+        const NewInitialReading = numericValue(
+            req.body.NewMeterStartReading ??
+            req.body.NewInitialReading
+        );
+
+        // RequestedReading เป็นค่าที่ใช้กับระบบเดิม
+        // หากไม่ได้ส่งมา ให้ใช้เลขเริ่มต้นมิเตอร์ใหม่
         const RequestedReading = numericValue(
-            req.body.RequestedReading
+            req.body.RequestedReading ??
+            req.body.NewMeterStartReading ??
+            req.body.NewInitialReading
         );
 
         const Subject = text(req.body.Subject);
         const Reason = text(req.body.Reason);
         const RequesterName = text(req.body.RequesterName);
 
-        if (
-            !validId(ReadingID) ||
-            RequestedReading === null ||
-            RequestedReading < 0
-        ) {
+        // ตรวจสอบข้อมูลพื้นฐาน
+        if (!validId(ReadingID)) {
             return res.status(400).json({
                 success: false,
-                message: "กรุณาตรวจสอบเลขมิเตอร์ที่ต้องการแก้ไข"
+                message: "รหัสรายการจดมิเตอร์ไม่ถูกต้อง"
             });
         }
 
-        if (!Subject || !Reason || !RequesterName) {
+        if (
+            !validDate(ReplacementDate) ||
+            NewInitialReading === null ||
+            NewInitialReading < 0 ||
+            RequestedReading === null ||
+            RequestedReading < NewInitialReading
+        ) {
             return res.status(400).json({
                 success: false,
-                message: "กรุณากรอกหัวข้อ เหตุผล และชื่อผู้ยื่นคำร้อง"
+                message: "กรุณาตรวจสอบวันที่เปลี่ยนมิเตอร์และเลขเริ่มต้นมิเตอร์ใหม่"
+            });
+        }
+
+        if (!Subject || !Reason || !RequesterName || !ChangeReason) {
+            return res.status(400).json({
+                success: false,
+                message: "กรุณากรอกข้อมูลคำร้องให้ครบถ้วน"
+            });
+        }
+
+        if (
+            !["Readable", "Unreadable", "Missing"].includes(
+                OldReadingStatus
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "กรุณาระบุสถานะการอ่านเลขมิเตอร์เก่า"
+            });
+        }
+
+        if (
+            OldFinalReadingKnown &&
+            (OldFinalReading === null || OldFinalReading < 0)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "กรุณาระบุเลขมิเตอร์เก่าครั้งสุดท้ายให้ถูกต้อง"
+            });
+        }
+
+        if (!OldFinalReadingKnown && OldFinalReading !== null) {
+            return res.status(400).json({
+                success: false,
+                message: "กรณีอ่านเลขมิเตอร์เก่าไม่ได้ ให้เว้นเลขครั้งสุดท้าย"
+            });
+        }
+
+        if (!OldFinalReadingKnown && !OldReadingNote) {
+            return res.status(400).json({
+                success: false,
+                message: "กรุณาระบุเหตุผลที่ไม่สามารถอ่านเลขมิเตอร์เก่าได้"
             });
         }
 
@@ -137,8 +215,9 @@ export async function createMeterChangeRequest(req, res, next) {
             `
             SELECT
                 mr.ReadingID,
-                mr.MeterID,
+                mr.PreviousReading,
                 mr.ReadingMonth,
+                DATE_FORMAT(mr.ReadingMonth, '%Y-%m') AS ReadingCycle,
                 m.CustomerID,
                 m.Status AS MeterStatus
             FROM meter_readings mr
@@ -157,10 +236,37 @@ export async function createMeterChangeRequest(req, res, next) {
             });
         }
 
-        if (readingRows[0].MeterStatus !== "Active") {
+        const reading = readingRows[0];
+
+        if (reading.MeterStatus !== "Active") {
             return res.status(409).json({
                 success: false,
                 message: "มิเตอร์นี้ไม่ได้อยู่ในสถานะ Active"
+            });
+        }
+
+        // ใช้เดือนที่ TiDB จัดรูปแบบให้โดยตรง ป้องกัน timezone ทำให้เดือนคลาดเคลื่อน
+        const readingMonth = String(reading.ReadingCycle || "");
+
+        if (!readingMonth || ReplacementDate.slice(0, 7) !== readingMonth) {
+            return res.status(400).json({
+                success: false,
+                message: "วันที่เปลี่ยนมิเตอร์ต้องอยู่ในเดือนเดียวกับรอบจดมิเตอร์"
+            });
+        }
+
+        const oldPreviousReading = numericValue(
+            reading.PreviousReading
+        );
+
+        if (
+            OldFinalReadingKnown &&
+            oldPreviousReading !== null &&
+            OldFinalReading < oldPreviousReading
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "เลขมิเตอร์เก่าครั้งสุดท้ายต้องไม่น้อยกว่าเลขครั้งก่อน"
             });
         }
 
@@ -195,16 +301,30 @@ export async function createMeterChangeRequest(req, res, next) {
                     RequestedReading,
                     Subject,
                     Reason,
-                    RequesterName
+                    RequesterName,
+                    ReplacementDate,
+                    OldFinalReading,
+                    OldFinalReadingKnown,
+                    NewInitialReading,
+                    ChangeReason,
+                    OldReadingStatus,
+                    OldReadingNote
                 )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `,
             [
                 ReadingID,
                 RequestedReading,
                 Subject,
                 Reason,
-                RequesterName
+                RequesterName,
+                ReplacementDate,
+                OldFinalReadingKnown ? OldFinalReading : null,
+                OldFinalReadingKnown ? 1 : 0,
+                NewInitialReading,
+                ChangeReason,
+                OldReadingStatus,
+                OldReadingNote || null
             ]
         );
 
@@ -213,7 +333,15 @@ export async function createMeterChangeRequest(req, res, next) {
             message: "ส่งคำร้องเปลี่ยนมิเตอร์เรียบร้อยแล้ว",
             data: {
                 RequestID: result.insertId,
-                Status: "Pending"
+                Status: "Pending",
+                ChangeReason,
+                ReplacementDate,
+                OldReadingStatus,
+                OldFinalReadingKnown,
+                OldFinalReading: OldFinalReadingKnown
+                    ? OldFinalReading
+                    : null,
+                NewInitialReading
             }
         });
 
@@ -299,7 +427,8 @@ export async function submitMeterChangeDetails(req, res, next) {
             SELECT
                 r.*,
                 mr.PreviousReading,
-                mr.ReadingMonth
+                mr.ReadingMonth,
+                DATE_FORMAT(mr.ReadingMonth, '%Y-%m') AS ReadingCycle
             FROM meter_change_requests r
             INNER JOIN meter_readings mr
                 ON mr.ReadingID = r.ReadingID
@@ -329,11 +458,10 @@ export async function submitMeterChangeDetails(req, res, next) {
             });
         }
 
-        const readingMonth = new Date(request.ReadingMonth)
-            .toISOString()
-            .slice(0, 7);
+        // เปรียบเทียบเดือนจากค่า DATE_FORMAT ของฐานข้อมูล ไม่แปลงผ่าน JavaScript Date
+        const readingMonth = String(request.ReadingCycle || "");
 
-        if (ReplacementDate.slice(0, 7) !== readingMonth) {
+        if (!readingMonth || ReplacementDate.slice(0, 7) !== readingMonth) {
             await connection.rollback();
 
             return res.status(400).json({
@@ -464,6 +592,8 @@ export async function reviewMeterChangeRequest(req, res, next) {
                 mr.CurrentReading AS OldCurrentReading,
                 mr.UsageUnit AS OldUsageUnit,
                 mr.ReadingMonth,
+                DATE_FORMAT(mr.ReadingMonth, '%Y-%m') AS ReadingCycle,
+                DATE_FORMAT(r.ReplacementDate, '%Y-%m-%d') AS ReplacementDateFormatted,
                 mr.ReadingDate,
                 mr.ReaderID,
                 m.CustomerID,
@@ -554,15 +684,15 @@ export async function reviewMeterChangeRequest(req, res, next) {
             });
         }
 
-        const replacementDate = new Date(request.ReplacementDate)
-            .toISOString()
-            .slice(0, 10);
+        // วันที่และรอบเดือนถูกจัดรูปแบบจาก TiDB แล้ว จึงไม่เกิดการเลื่อนวันจาก timezone
+        const replacementDate = String(request.ReplacementDateFormatted || "");
+        const readingMonth = String(request.ReadingCycle || "");
 
-        const readingMonth = new Date(request.ReadingMonth)
-            .toISOString()
-            .slice(0, 10);
-
-        if (replacementDate.slice(0, 7) !== readingMonth.slice(0, 7)) {
+        if (
+            !validDate(replacementDate) ||
+            !readingMonth ||
+            replacementDate.slice(0, 7) !== readingMonth
+        ) {
             await connection.rollback();
 
             return res.status(400).json({
@@ -604,9 +734,10 @@ export async function reviewMeterChangeRequest(req, res, next) {
             request.NewInitialReading
         );
 
-        const newCurrentReading = numericValue(
-            request.RequestedReading
-        );
+        // เดือนที่เปลี่ยนมิเตอร์: บันทึกเลขปัจจุบันของมิเตอร์ใหม่
+        // เท่ากับเลขเริ่มต้นทันที (ตามข้อกำหนดของระบบคือ 0)
+        // ไม่ใช้ RequestedReading เพราะเป็นฟิลด์เดิมที่อาจมีความหมายต่างกัน
+        const newCurrentReading = newInitialReading;
 
         if (
             newInitialReading === null ||
@@ -657,9 +788,11 @@ export async function reviewMeterChangeRequest(req, res, next) {
             SELECT b.BillID, b.Status
             FROM bills b
             WHERE b.CustomerID = ?
-              AND b.BillingMonth >= DATE_FORMAT(?, '%Y-%m-01')
+              AND b.BillingMonth >= STR_TO_DATE(
+                    CONCAT(?, '-01'), '%Y-%m-%d'
+                  )
               AND b.BillingMonth < DATE_ADD(
-                    DATE_FORMAT(?, '%Y-%m-01'),
+                    STR_TO_DATE(CONCAT(?, '-01'), '%Y-%m-%d'),
                     INTERVAL 1 MONTH
                   )
             LIMIT 1
@@ -779,7 +912,10 @@ export async function reviewMeterChangeRequest(req, res, next) {
                     Status,
                     Remark
                 )
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'Confirmed', ?)
+            VALUES (
+                ?, STR_TO_DATE(CONCAT(?, '-01'), '%Y-%m-%d'),
+                ?, ?, ?, ?, ?, 'Confirmed', ?
+            )
             `,
             [
                 newMeterID,

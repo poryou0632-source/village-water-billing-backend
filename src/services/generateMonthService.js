@@ -1,4 +1,3 @@
-
 import { pool } from "../config/db.js";
 
 export async function generateNextMonth(fromMonth, toMonth) {
@@ -8,20 +7,32 @@ export async function generateNextMonth(fromMonth, toMonth) {
   console.log("To Month:", toMonth);
   console.log("================================");
 
+  // ตรวจสอบรูปแบบเดือนทั้งสองค่า
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth || "")) {
+    throw new Error("รูปแบบเดือนเริ่มต้นต้องเป็น YYYY-MM");
+  }
+
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth || "")) {
+    throw new Error("รูปแบบเดือนเป้าหมายต้องเป็น YYYY-MM");
+  }
+
+  if (toMonth <= fromMonth) {
+    throw new Error("เดือนเป้าหมายต้องอยู่หลังเดือนเริ่มต้น");
+  }
+
+  const targetDate = `${toMonth}-01`;
   const connection = await pool.getConnection();
 
   try {
     await connection.beginTransaction();
 
-    // ตรวจสอบรูปแบบเดือน
-    if (!/^\d{4}-\d{2}$/.test(toMonth)) {
-      throw new Error("รูปแบบเดือนต้องเป็น YYYY-MM");
-    }
-
-    const targetDate = `${toMonth}-01`;
-
-    // ค้นหามิเตอร์ที่มีข้อมูล Verified ล่าสุด
-    // และยังไม่มีรายการของเดือนเป้าหมาย
+    /*
+      ใช้รายการอ่านที่ยืนยันแล้วของเดือนก่อนหน้าเป็นฐาน
+      รองรับ Confirmed (รายการตั้งต้นมิเตอร์ใหม่เดือน ต.ค.)
+      และ Historical (ข้อมูลย้อนหลังที่ถูกเก็บไว้)
+      ไม่ใช้ Verified อย่างเดียว เพราะสถานะนี้ไม่มีใน ENUM
+      ของ meter_readings schema ที่ผู้ใช้ให้ไว้
+    */
     const [rows] = await connection.query(
       `
       SELECT
@@ -41,23 +52,25 @@ export async function generateNextMonth(fromMonth, toMonth) {
             MAX(ReadingMonth) AS LastReadingMonth
           FROM meter_readings
           WHERE
-            Status = 'Verified'
+            Status IN ('Confirmed', 'Historical')
             AND CurrentReading IS NOT NULL
-            AND ReadingMonth < ?
+            AND ReadingMonth < STR_TO_DATE(?, '%Y-%m-%d')
           GROUP BY MeterID
         ) latest
           ON mr.MeterID = latest.MeterID
           AND mr.ReadingMonth = latest.LastReadingMonth
-          AND mr.Status = 'Verified'
+          AND mr.Status IN ('Confirmed', 'Historical')
+          AND mr.CurrentReading IS NOT NULL
       ) prev
         ON m.MeterID = prev.MeterID
 
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM meter_readings existing
-        WHERE existing.MeterID = m.MeterID
-          AND existing.ReadingMonth = ?
-      )
+      WHERE m.Status = 'Active'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM meter_readings existing
+          WHERE existing.MeterID = m.MeterID
+            AND existing.ReadingMonth = STR_TO_DATE(?, '%Y-%m-%d')
+        )
 
       ORDER BY m.MeterID
       `,
@@ -66,7 +79,6 @@ export async function generateNextMonth(fromMonth, toMonth) {
 
     let created = 0;
 
-    // สร้างรายการจดมิเตอร์ของเดือนใหม่
     for (const row of rows) {
       await connection.query(
         `
@@ -80,7 +92,7 @@ export async function generateNextMonth(fromMonth, toMonth) {
           ReaderID,
           Status
         )
-        VALUES (?, ?, ?, NULL, NULL, NULL, NULL, 'Pending')
+        VALUES (?, STR_TO_DATE(?, '%Y-%m-%d'), ?, NULL, NULL, NULL, NULL, 'Pending')
         `,
         [
           row.MeterID,
@@ -98,7 +110,8 @@ export async function generateNextMonth(fromMonth, toMonth) {
       success: true,
       fromMonth,
       toMonth,
-      created
+      created,
+      message: `สร้างรายการจดมิเตอร์เดือน ${toMonth} จำนวน ${created} รายการ`
     };
 
   } catch (err) {

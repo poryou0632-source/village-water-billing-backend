@@ -26,7 +26,8 @@ function toNumber(value) {
     return Number.isFinite(number) ? number : null;
 }
 
-// ใช้ผลต่างค่าสัมบูรณ์ รองรับกรณีมิเตอร์หมุนกลับ
+// คำนวณการใช้น้ำแบบเลขสะสม: หากเลขปัจจุบันต่ำกว่าเลขก่อนหน้า
+// ให้ถือเป็นข้อมูลผิดปกติและไม่คำนวณเป็นยอดบวกอัตโนมัติ
 function calculateUsage(previous, current) {
     if (
         previous === null ||
@@ -37,7 +38,11 @@ function calculateUsage(previous, current) {
         return null;
     }
 
-    return Math.abs(current - previous);
+    if (current < previous) {
+        return null;
+    }
+
+    return current - previous;
 }
 
 function isValidUsage(previous, current, usage) {
@@ -400,6 +405,11 @@ export async function generateBills(month) {
                         "ระงับบิล: เลขมิเตอร์เก่าไม่ถูกต้อง";
                 }
 
+                else if (oldFinal < oldPrevious) {
+                    reason =
+                        "ระงับบิล: เลขสิ้นสุดมิเตอร์เก่าต่ำกว่าเลขครั้งก่อน ต้องตรวจสอบข้อมูลก่อนออกบิล";
+                }
+
                 else if (
                     newInitial === null ||
                     newInitial < 0
@@ -432,18 +442,18 @@ export async function generateBills(month) {
                 }
 
                 else {
-                    // มิเตอร์เก่า: ใช้ผลต่างค่าสัมบูรณ์
-                    oldMeterUsage = Math.abs(
-                        oldFinal - oldPrevious
-                    );
+                    // คำนวณผลต่างแบบเลขสะสม ไม่ใช้ Math.abs()
+                    // เพราะเลขที่ลดลงต้องถูกส่งตรวจสอบ ไม่ใช่แปลงเป็นยอดใช้น้ำบวก
+                    if (current < newInitial) {
+                        reason =
+                            "ระงับบิล: เลขมิเตอร์ใหม่ต่ำกว่าเลขเริ่มต้น ต้องตรวจสอบข้อมูลก่อนออกบิล";
+                    } else {
+                        oldMeterUsage = oldFinal - oldPrevious;
+                        newMeterUsage = current - newInitial;
 
-                    // มิเตอร์ใหม่: ใช้ผลต่างค่าสัมบูรณ์
-                    newMeterUsage = Math.abs(
-                        current - newInitial
-                    );
-
-                    // รวมปริมาณน้ำจากมิเตอร์ทั้งสอง
-                    usage = oldMeterUsage + newMeterUsage;
+                        // รวมปริมาณน้ำจากมิเตอร์เก่าและมิเตอร์ใหม่
+                        usage = oldMeterUsage + newMeterUsage;
+                    }
                 }
             }
 
@@ -460,7 +470,9 @@ export async function generateBills(month) {
                     )
                 ) {
                     reason =
-                        "ข้อมูลเลขมิเตอร์หรือปริมาณน้ำไม่ถูกต้อง";
+                        current !== null && previous !== null && current < previous
+                            ? "เลขมิเตอร์ปัจจุบันต่ำกว่าเลขครั้งก่อน ต้องตรวจสอบก่อนออกบิล"
+                            : "ข้อมูลเลขมิเตอร์หรือปริมาณน้ำไม่ถูกต้อง";
                 } else {
                     usage = calculateUsage(
                         previous,
@@ -681,9 +693,11 @@ export async function exportBillingPDF(month, res) {
                  AND r.OldFinalReadingKnown = 1
                  AND r.OldFinalReading IS NOT NULL
                  AND oldMr.PreviousReading IS NOT NULL
-                THEN ABS(
-                    r.OldFinalReading - oldMr.PreviousReading
-                )
+                THEN CASE
+                    WHEN r.OldFinalReading >= oldMr.PreviousReading
+                    THEN r.OldFinalReading - oldMr.PreviousReading
+                    ELSE NULL
+                END
                 ELSE NULL
             END AS OldMeterUsage,
 
@@ -808,9 +822,11 @@ export async function getBillDetail(billId) {
                  AND r.OldFinalReadingKnown = 1
                  AND r.OldFinalReading IS NOT NULL
                  AND oldMr.PreviousReading IS NOT NULL
-                THEN ABS(
-                    r.OldFinalReading - oldMr.PreviousReading
-                )
+                THEN CASE
+                    WHEN r.OldFinalReading >= oldMr.PreviousReading
+                    THEN r.OldFinalReading - oldMr.PreviousReading
+                    ELSE NULL
+                END
                 ELSE NULL
             END AS OldMeterUsage,
 
