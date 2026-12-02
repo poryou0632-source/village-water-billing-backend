@@ -42,7 +42,6 @@ export async function createPayment(data) {
     try {
         await connection.beginTransaction();
 
-        // 1. ตรวจสอบใบแจ้งหนี้และล็อกแถวระหว่างทำรายการ
         const [bills] = await connection.query(
             `
             SELECT
@@ -65,12 +64,9 @@ export async function createPayment(data) {
         const bill = bills[0];
 
         if (["Paid", "Cancelled"].includes(bill.Status)) {
-            throw new Error(
-                "ใบแจ้งหนี้นี้ไม่สามารถรับชำระได้"
-            );
+            throw new Error("ใบแจ้งหนี้นี้ไม่สามารถรับชำระได้");
         }
 
-        // 2. ตรวจสอบยอดชำระให้ตรงกับยอดบิล
         const billAmount = Number(bill.Amount);
 
         if (Math.abs(paymentAmount - billAmount) > 0.001) {
@@ -79,7 +75,6 @@ export async function createPayment(data) {
             );
         }
 
-        // 3. ป้องกันการสร้างรายการซ้ำที่ยังใช้งานอยู่
         const [existingPayments] = await connection.query(
             `
             SELECT PaymentID
@@ -97,8 +92,6 @@ export async function createPayment(data) {
             );
         }
 
-        // 4. สร้างรายการชำระ
-        // ยังไม่ถือว่าชำระสำเร็จจนกว่าจะมีการยืนยัน
         const [result] = await connection.query(
             `
             INSERT INTO payments (
@@ -126,8 +119,6 @@ export async function createPayment(data) {
             ]
         );
 
-        // 5. เปลี่ยนสถานะบิลเป็นรอตรวจสอบ
-        // ไม่ตั้ง Paid จนกว่าจะยืนยันการรับชำระ
         await connection.query(
             `
             UPDATE bills
@@ -176,6 +167,7 @@ export async function getPaymentByBillId(billId) {
             p.PaymentMethod,
             p.Status,
             p.SlipPath,
+            p.GoogleDriveFileID,
             p.TransactionRef,
             p.Remark,
             p.VerifiedBy,
@@ -208,6 +200,7 @@ export async function getPayments() {
             p.PaymentMethod,
             p.Status,
             p.SlipPath,
+            p.GoogleDriveFileID,
             p.TransactionRef,
             p.Remark,
             p.VerifiedBy,
@@ -230,4 +223,289 @@ export async function getPayments() {
     );
 
     return rows;
+}
+
+
+// =====================================
+// Approve Payment
+// =====================================
+
+export async function approvePayment(paymentId, adminId) {
+    if (!/^\d+$/.test(String(paymentId)) || Number(paymentId) <= 0) {
+        throw new Error("PaymentID ไม่ถูกต้อง");
+    }
+
+    if (!adminId || !Number.isInteger(Number(adminId))) {
+        throw new Error("ไม่พบข้อมูลผู้ตรวจสอบ");
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+        await connection.beginTransaction();
+
+        // ล็อกรายการชำระเงิน
+        const [payments] = await connection.query(
+            `
+            SELECT
+                PaymentID,
+                BillID,
+                Amount,
+                Status
+            FROM payments
+            WHERE PaymentID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [paymentId]
+        );
+
+        if (payments.length === 0) {
+            throw new Error("ไม่พบรายการชำระเงิน");
+        }
+
+        const payment = payments[0];
+
+        if (!["Pending", "UnderReview"].includes(payment.Status)) {
+            throw new Error("รายการชำระเงินนี้ไม่อยู่ในสถานะที่อนุมัติได้");
+        }
+
+        // ล็อกใบแจ้งหนี้
+        const [bills] = await connection.query(
+            `
+            SELECT
+                BillID,
+                Amount,
+                Status
+            FROM bills
+            WHERE BillID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [payment.BillID]
+        );
+
+        if (bills.length === 0) {
+            throw new Error("ไม่พบใบแจ้งหนี้");
+        }
+
+        const bill = bills[0];
+
+        if (["Paid", "Cancelled"].includes(bill.Status)) {
+            throw new Error("ใบแจ้งหนี้นี้ไม่สามารถอนุมัติการชำระเงินได้");
+        }
+
+        if (
+            Math.abs(Number(payment.Amount) - Number(bill.Amount)) > 0.001
+        ) {
+            throw new Error("ยอดชำระเงินไม่ตรงกับยอดใบแจ้งหนี้");
+        }
+
+        // อนุมัติรายการชำระเงิน
+        await connection.query(
+            `
+            UPDATE payments
+            SET
+                Status = 'Verified',
+                VerifiedBy = ?,
+                VerifiedAt = NOW()
+            WHERE PaymentID = ?
+            `,
+            [Number(adminId), paymentId]
+        );
+
+        // เปลี่ยนสถานะใบแจ้งหนี้เป็นชำระแล้ว
+        await connection.query(
+            `
+            UPDATE bills
+            SET Status = 'Paid'
+            WHERE BillID = ?
+            `,
+            [payment.BillID]
+        );
+
+        await connection.commit();
+
+        return {
+            PaymentID: Number(paymentId),
+            BillID: payment.BillID,
+            Status: "Verified",
+            BillStatus: "Paid"
+        };
+    } catch (err) {
+        await connection.rollback();
+        throw err;
+    } finally {
+        connection.release();
+    }
+}
+
+
+// =====================================
+// Reject Payment
+// =====================================
+
+export async function rejectPayment(paymentId, adminId, remark) {
+    if (!/^\d+$/.test(String(paymentId)) || Number(paymentId) <= 0) {
+        throw new Error("PaymentID ไม่ถูกต้อง");
+    }
+
+    if (!adminId || !Number.isInteger(Number(adminId))) {
+        throw new Error("ไม่พบข้อมูลผู้ตรวจสอบ");
+    }
+
+    const rejectRemark = String(remark || "").trim();
+
+    if (!rejectRemark) {
+        throw new Error("กรุณาระบุเหตุผลในการปฏิเสธ");
+    }
+
+    if (rejectRemark.length > 255) {
+        throw new Error("เหตุผลในการปฏิเสธต้องไม่เกิน 255 ตัวอักษร");
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+        await connection.beginTransaction();
+
+        // ล็อกรายการชำระเงิน
+        const [payments] = await connection.query(
+            `
+            SELECT
+                PaymentID,
+                BillID,
+                Status
+            FROM payments
+            WHERE PaymentID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [paymentId]
+        );
+
+        if (payments.length === 0) {
+            throw new Error("ไม่พบรายการชำระเงิน");
+        }
+
+        const payment = payments[0];
+
+        if (!["Pending", "UnderReview"].includes(payment.Status)) {
+            throw new Error("รายการชำระเงินนี้ไม่อยู่ในสถานะที่ปฏิเสธได้");
+        }
+
+        // ล็อกใบแจ้งหนี้
+        const [bills] = await connection.query(
+            `
+            SELECT BillID, Status
+            FROM bills
+            WHERE BillID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [payment.BillID]
+        );
+
+        if (bills.length === 0) {
+            throw new Error("ไม่พบใบแจ้งหนี้");
+        }
+
+        if (bills[0].Status === "Paid") {
+            throw new Error("ใบแจ้งหนี้นี้ชำระเงินแล้ว ไม่สามารถปฏิเสธรายการได้");
+        }
+
+        // บันทึกการปฏิเสธ
+        await connection.query(
+            `
+            UPDATE payments
+            SET
+                Status = 'Rejected',
+                Remark = ?
+            WHERE PaymentID = ?
+            `,
+            [rejectRemark, paymentId]
+        );
+
+        // ตรวจสอบว่ามีรายการชำระอื่นที่ยังดำเนินการอยู่หรือไม่
+        const [activePayments] = await connection.query(
+            `
+            SELECT PaymentID
+            FROM payments
+            WHERE BillID = ?
+              AND Status IN ('Pending', 'UnderReview', 'Verified')
+            LIMIT 1
+            `,
+            [payment.BillID]
+        );
+
+        // หากไม่มีรายการอื่นที่ยังดำเนินการ ให้คืนสถานะบิลเป็น Unpaid
+        if (activePayments.length === 0) {
+            await connection.query(
+                `
+                UPDATE bills
+                SET Status = 'Unpaid'
+                WHERE BillID = ?
+                  AND Status = 'PendingVerification'
+                `,
+                [payment.BillID]
+            );
+        }
+
+        await connection.commit();
+
+        return {
+            PaymentID: Number(paymentId),
+            BillID: payment.BillID,
+            Status: "Rejected",
+            Remark: rejectRemark
+        };
+    } catch (err) {
+        await connection.rollback();
+        throw err;
+    } finally {
+        connection.release();
+    }
+}
+
+// =====================================
+// Get Payment Slip File ID
+// =====================================
+
+export async function getPaymentSlipFileId(paymentId) {
+    if (!/^\d+$/.test(String(paymentId)) || Number(paymentId) <= 0) {
+        throw new Error("PaymentID ไม่ถูกต้อง");
+    }
+
+    const [rows] = await pool.query(
+        `
+        SELECT
+            PaymentID,
+            GoogleDriveFileID,
+            SlipPath
+        FROM payments
+        WHERE PaymentID = ?
+        LIMIT 1
+        `,
+        [paymentId]
+    );
+
+    if (rows.length === 0) {
+        throw new Error("ไม่พบรายการชำระเงิน");
+    }
+
+    const payment = rows[0];
+
+    // รองรับข้อมูลใหม่และข้อมูลเก่า
+    const fileId =
+        payment.GoogleDriveFileID ||
+        payment.SlipPath;
+
+    if (!fileId) {
+        throw new Error("ไม่พบไฟล์สลิปของรายการชำระเงินนี้");
+    }
+
+    return {
+        PaymentID: payment.PaymentID,
+        FileID: fileId
+    };
 }

@@ -1,12 +1,19 @@
-// src/routes/paymentRoutes.js
 
 import { Router } from "express";
 
 import {
     createPaymentController,
     getPaymentList,
-    getPaymentByBill
+    getPaymentByBill,
+    approvePaymentController,
+    rejectPaymentController,
+    getPaymentSlipController
 } from "../controllers/paymentController.js";
+
+import {
+    requireAuth,
+    requireAdmin
+} from "../middleware/authMiddleware.js";
 
 const router = Router();
 
@@ -14,6 +21,7 @@ const router = Router();
 // =====================================
 // POST /api/payments
 // บันทึกการชำระเงิน
+// คงการทำงานเดิมไว้
 // =====================================
 
 router.post(
@@ -43,5 +51,42 @@ router.get(
     getPaymentByBill
 );
 
+
+// =====================================
+// PATCH /api/payments/:paymentId/verify
+// Admin อนุมัติการชำระเงิน
+// =====================================
+
+router.patch(
+    "/:paymentId/verify",
+    requireAuth,
+    requireAdmin,
+    approvePaymentController
+);
+
+
+// =====================================
+// PATCH /api/payments/:paymentId/reject
+// Admin ปฏิเสธการชำระเงิน
+// =====================================
+
+router.patch(
+    "/:paymentId/reject",
+    requireAuth,
+    requireAdmin,
+    rejectPaymentController
+);
+
+// =====================================
+// GET /api/payments/:paymentId/slip
+// Admin views payment slip
+// =====================================
+
+router.get(
+    "/:paymentId/slip",
+    requireAuth,
+    requireAdmin,
+    getPaymentSlipController
+);
 
 export default router;
