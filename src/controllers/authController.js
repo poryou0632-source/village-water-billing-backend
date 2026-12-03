@@ -37,6 +37,13 @@ async function verifyLineIdToken(idToken) {
 
     const data = await response.json();
 
+    console.info("[LINE TOKEN AUD DEBUG]", {
+        aud: data.aud,
+        configuredChannelId: process.env.LINE_CHANNEL_ID,
+        audMatches: data.aud === process.env.LINE_CHANNEL_ID,
+        subLength: data.sub?.length
+    });
+
     if (
         !data.sub ||
         data.aud !== process.env.LINE_CHANNEL_ID ||
