@@ -112,6 +112,12 @@ export async function register(req, res) {
 
         const lineUserID = lineIdentity.LineUserID;
 
+        console.info("[LINE REGISTER DEBUG]", {
+            lineUserIdLength: lineUserID.length,
+            lineUserIdPrefix: lineUserID.slice(0, 5),
+            lineUserIdSuffix: lineUserID.slice(-4)
+        });
+
         // ค้นหาลูกบ้าน
         const [customers] = await pool.execute(
             `SELECT CustomerID, CustomerName, CustomerCode, Status
@@ -462,6 +468,12 @@ export async function lineLogin(req, res) {
         }
 
         const lineUserId = lineIdentity.LineUserID;
+
+        console.info("[LINE LOGIN DEBUG]", {
+            lineUserIdLength: lineUserId.length,
+            lineUserIdPrefix: lineUserId.slice(0, 5),
+            lineUserIdSuffix: lineUserId.slice(-4)
+        });
 
         // 5. ตรวจสอบข้อมูล LINE User ID
         // ไม่บันทึก ID Token หรือ JWT ลง Logs
