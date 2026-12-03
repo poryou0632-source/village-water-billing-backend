@@ -406,6 +406,7 @@ export async function login(req, res) {
     }
 }
 
+
 // ==========================================
 // เข้าสู่ระบบด้วย LINE
 // POST /api/auth/line-login
@@ -462,18 +463,34 @@ export async function lineLogin(req, res) {
 
         const lineUserId = lineIdentity.LineUserID;
 
-        // ปกปิด LINE User ID บางส่วนใน Logs
+        // 5. ตรวจสอบข้อมูล LINE User ID
+        // ไม่บันทึก ID Token หรือ JWT ลง Logs
         const maskedLineUserId =
             lineUserId.length > 10
                 ? `${lineUserId.slice(0, 5)}...${lineUserId.slice(-4)}`
                 : "********";
 
-        console.info("[LINE LOGIN] LINE identity verified", {
-            LineUserID: maskedLineUserId,
-            LineUserIDLength: lineUserId.length
+        console.info("[LINE VERIFY DEBUG]", {
+            channelIdConfigured: Boolean(process.env.LINE_CHANNEL_ID),
+            lineUserIdLength: lineUserId.length,
+            issuerValid: true
         });
 
-        // 5. ค้นหาบัญชีลูกบ้านที่ผูกกับ LINE
+        // 6. เปรียบเทียบกับบัญชีทดสอบ testLINE
+        // ใช้เพื่อตรวจสอบชั่วคราวเท่านั้น
+        const testLineUserId =
+            "U073e0aa616556b3c632294738460a5c6";
+
+        const matchesTestAccount =
+            lineUserId === testLineUserId;
+
+        console.info("[LINE LOGIN DEBUG]", {
+            LineUserID: maskedLineUserId,
+            lineUserIdLength: lineUserId.length,
+            matchesTestAccount
+        });
+
+        // 7. ค้นหาบัญชีลูกบ้านที่ผูกกับ LINE
         const [users] = await pool.execute(
             `SELECT
                 UserID,
@@ -493,10 +510,11 @@ export async function lineLogin(req, res) {
             userCount: users.length
         });
 
-        // 6. ไม่พบบัญชีที่เชื่อมกับ LINE
+        // 8. ไม่พบบัญชีที่เชื่อมกับ LINE
         if (users.length === 0) {
             console.warn("[LINE LOGIN] No linked resident account found", {
-                LineUserID: maskedLineUserId
+                LineUserID: maskedLineUserId,
+                matchesTestAccount
             });
 
             return res.status(404).json({
@@ -514,7 +532,7 @@ export async function lineLogin(req, res) {
             Status: user.Status
         });
 
-        // 7. ตรวจสอบสถานะบัญชี
+        // 9. ตรวจสอบสถานะบัญชี
         if (user.Status !== "Active") {
             console.warn("[LINE LOGIN] Account is inactive", {
                 UserID: user.UserID,
@@ -526,17 +544,16 @@ export async function lineLogin(req, res) {
             });
         }
 
-        // 8. สร้าง Session ID ใหม่
+        // 10. สร้าง Session ID ใหม่
         const sessionId = randomUUID();
 
         const deviceInfo = String(
             req.headers["user-agent"] || "Unknown device"
         ).slice(0, 255);
 
-        // 9. บันทึก Session ลงฐานข้อมูล
+        // 11. บันทึก Session ลงฐานข้อมูล
         console.info("[LINE LOGIN] Creating user session", {
-            UserID: user.UserID,
-            SessionID: sessionId
+            UserID: user.UserID
         });
 
         await pool.execute(
@@ -566,7 +583,7 @@ export async function lineLogin(req, res) {
             UserID: user.UserID
         });
 
-        // 10. สร้าง JWT ด้วยรูปแบบเดียวกับ Username / Password
+        // 12. สร้าง JWT ด้วยรูปแบบเดียวกับ Username / Password
         const token = jwt.sign(
             {
                 sub: String(user.UserID),
@@ -587,7 +604,7 @@ export async function lineLogin(req, res) {
             Role: user.Role
         });
 
-        // 11. ส่งผลการเข้าสู่ระบบกลับ Frontend
+        // 13. ส่งผลการเข้าสู่ระบบกลับ Frontend
         return res.status(200).json({
             message: "เข้าสู่ระบบด้วย LINE สำเร็จ",
             token,
@@ -616,6 +633,7 @@ export async function lineLogin(req, res) {
         });
     }
 }
+
 
 // ==========================================
 // ตรวจสอบสถานะ Session
