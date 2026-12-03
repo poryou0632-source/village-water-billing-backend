@@ -1,10 +1,13 @@
 
-// server.js — Express entry point
+/**
+ * server.js
+ * Express entry point
+ * Smart Village Water Billing System
+ */
 
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import crypto from "node:crypto";
 
 dotenv.config();
 
@@ -45,6 +48,16 @@ import meterChangeRequestRoutes from "./src/routes/meterChangeRequestRoutes.js";
 import authRoutes from "./src/routes/authRoutes.js";
 import residentRoutes from "./src/routes/residentRoutes.js";
 import verificationRoutes from "./src/routes/verificationRoutes.js";
+import lineRoutes from "./src/routes/lineRoutes.js";
+
+
+// ========================================
+// LINE CONTROLLER
+// ========================================
+
+import {
+    handleLineWebhook
+} from "./src/controllers/lineController.js";
 
 
 // ========================================
@@ -73,125 +86,24 @@ app.use(cors({
 
 // ========================================
 // LINE OA WEBHOOK
+//
+// IMPORTANT:
 // ต้องอยู่ก่อน express.json()
-// เพื่ออ่าน Raw Request Body
+// เพราะ LINE Signature ต้องตรวจสอบ
+// จาก Raw Request Body ต้นฉบับ
 // ========================================
 
 app.post(
     "/api/line/webhook",
-    express.raw({ type: "application/json" }),
-    (req, res) => {
-
-        try {
-
-            const channelSecret = process.env.LINE_CHANNEL_SECRET;
-
-            // ตรวจสอบว่าตั้งค่า Channel Secret แล้วหรือยัง
-            if (!channelSecret) {
-                console.error(
-                    "LINE Webhook Error: LINE_CHANNEL_SECRET is missing."
-                );
-
-                return res.status(500).json({
-                    success: false,
-                    message: "LINE configuration is missing."
-                });
-            }
-
-            // รับ Signature จาก LINE
-            const signature = req.headers["x-line-signature"];
-
-            if (!signature || !Buffer.isBuffer(req.body)) {
-                return res.status(401).json({
-                    success: false,
-                    message: "Invalid LINE webhook request."
-                });
-            }
-
-            // สร้าง HMAC SHA256 จาก Raw Body
-            const expectedSignature = crypto
-                .createHmac("sha256", channelSecret)
-                .update(req.body)
-                .digest();
-
-            // แปลง Signature ที่ได้รับจาก LINE
-            let receivedSignature;
-
-            try {
-                receivedSignature = Buffer.from(
-                    signature,
-                    "base64"
-                );
-            } catch {
-                return res.status(401).json({
-                    success: false,
-                    message: "Invalid signature."
-                });
-            }
-
-            // ป้องกันการเปรียบเทียบ Buffer ที่มีความยาวต่างกัน
-            if (
-                receivedSignature.length !== expectedSignature.length ||
-                !crypto.timingSafeEqual(
-                    receivedSignature,
-                    expectedSignature
-                )
-            ) {
-                console.warn(
-                    "LINE Webhook: Signature verification failed."
-                );
-
-                return res.status(401).json({
-                    success: false,
-                    message: "Signature verification failed."
-                });
-            }
-
-            // แปลง Raw Body เป็น JSON หลังตรวจสอบ Signature ผ่านแล้ว
-            const webhookData = JSON.parse(
-                req.body.toString("utf8")
-            );
-
-            const events = webhookData.events || [];
-
-            console.log(
-                `LINE Webhook received: ${events.length} event(s)`
-            );
-
-            // แสดงเฉพาะประเภท Event และ LINE User ID
-            // ยังไม่บันทึกข้อมูลลง Database ในขั้นตอนนี้
-            for (const event of events) {
-
-                console.log("LINE Event:", {
-                    type: event.type,
-                    sourceType: event.source?.type,
-                    userId: event.source?.userId || null
-                });
-
-            }
-
-            return res.status(200).send("OK");
-
-        } catch (error) {
-
-            console.error(
-                "LINE Webhook Error:",
-                error.message
-            );
-
-            return res.status(400).json({
-                success: false,
-                message: "Invalid webhook payload."
-            });
-
-        }
-
-    }
+    express.raw({
+        type: "application/json"
+    }),
+    handleLineWebhook
 );
 
 
 // ========================================
-// GLOBAL MIDDLEWARE
+// GLOBAL JSON MIDDLEWARE
 // ========================================
 
 app.use(express.json());
@@ -199,6 +111,7 @@ app.use(express.json());
 
 // ========================================
 // HEALTH CHECK
+// GET /api/health
 // ========================================
 
 app.get("/api/health", async (req, res) => {
@@ -214,7 +127,10 @@ app.get("/api/health", async (req, res) => {
 
     } catch (err) {
 
-        console.error("Health Check Error:", err);
+        console.error(
+            "Health Check Error:",
+            err
+        );
 
         return res.status(500).json({
             status: "error",
@@ -232,7 +148,9 @@ app.get("/api/health", async (req, res) => {
 // ========================================
 
 
+// ----------------------------------------
 // 1. AUTHENTICATION
+// ----------------------------------------
 
 app.use(
     "/api/auth",
@@ -240,7 +158,12 @@ app.use(
 );
 
 
+// ----------------------------------------
 // 2. RESIDENT API
+//
+// เฉพาะผู้ใช้ที่ Login
+// และ Role = Resident
+// ----------------------------------------
 
 app.use(
     "/api/resident",
@@ -250,7 +173,25 @@ app.use(
 );
 
 
-// 3. CUSTOMER MANAGEMENT
+// ----------------------------------------
+// 3. LINE ACCOUNT MANAGEMENT
+//
+// POST   /api/line/link-token
+// GET    /api/line/status
+// DELETE /api/line/unlink
+//
+// Middleware อยู่ใน lineRoutes.js
+// ----------------------------------------
+
+app.use(
+    "/api/line",
+    lineRoutes
+);
+
+
+// ----------------------------------------
+// 4. CUSTOMER MANAGEMENT
+// ----------------------------------------
 
 app.use(
     "/api/customers",
@@ -258,7 +199,9 @@ app.use(
 );
 
 
-// 4. METER READING
+// ----------------------------------------
+// 5. METER READING
+// ----------------------------------------
 
 app.use(
     "/api/meter-readings",
@@ -266,7 +209,9 @@ app.use(
 );
 
 
-// 5. METER WORKSPACE
+// ----------------------------------------
+// 6. METER WORKSPACE
+// ----------------------------------------
 
 app.use(
     "/api/meter-workspace",
@@ -274,7 +219,9 @@ app.use(
 );
 
 
-// 6. BILLING MANAGEMENT
+// ----------------------------------------
+// 7. BILLING MANAGEMENT
+// ----------------------------------------
 
 app.use(
     "/api/billing",
@@ -282,7 +229,9 @@ app.use(
 );
 
 
-// 7. PAYMENT MANAGEMENT
+// ----------------------------------------
+// 8. PAYMENT MANAGEMENT
+// ----------------------------------------
 
 app.use(
     "/api/payments",
@@ -290,7 +239,9 @@ app.use(
 );
 
 
-// 8. AI / OCR
+// ----------------------------------------
+// 9. AI / OCR
+// ----------------------------------------
 
 app.use(
     "/api/ai",
@@ -298,7 +249,9 @@ app.use(
 );
 
 
-// 9. OCR VERIFICATION & GROUND TRUTH
+// ----------------------------------------
+// 10. OCR VERIFICATION & GROUND TRUTH
+// ----------------------------------------
 
 app.use(
     "/api/verifications",
@@ -306,7 +259,9 @@ app.use(
 );
 
 
-// 10. METER CHANGE REQUESTS
+// ----------------------------------------
+// 11. METER CHANGE REQUESTS
+// ----------------------------------------
 
 app.use(
     "/api/meter-change-requests",
@@ -318,8 +273,10 @@ app.use(
 // ERROR HANDLING
 // ========================================
 
+// จัดการ API ที่ไม่มี Route รองรับ
 app.use(notFoundHandler);
 
+// จัดการ Error จากระบบทั้งหมด
 app.use(errorHandler);
 
 
@@ -335,6 +292,10 @@ app.listen(PORT, async () => {
 
     console.log(
         "LINE Webhook endpoint: /api/line/webhook"
+    );
+
+    console.log(
+        "LINE Account API: /api/line"
     );
 
     try {

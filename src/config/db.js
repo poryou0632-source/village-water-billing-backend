@@ -30,11 +30,24 @@ export const pool = mysql.createPool({
   timezone: "+07:00"
 });
 
-/** Quick connectivity check used at server startup. */
 export async function testConnection() {
   const conn = await pool.getConnection();
+
   try {
-    await conn.query('SELECT 1');
+    const [rows] = await conn.query(`
+      SELECT
+        @@global.time_zone AS GlobalTimeZone,
+        @@session.time_zone AS SessionTimeZone,
+        NOW(6) AS ThaiTime,
+        UTC_TIMESTAMP(6) AS UTCTime,
+        TIMEDIFF(
+          NOW(6),
+          UTC_TIMESTAMP(6)
+        ) AS TimeDifference
+    `);
+
+    console.log("Database Time Zone Check:", rows[0]);
+
     return true;
   } finally {
     conn.release();

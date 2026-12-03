@@ -5,6 +5,7 @@ import express from "express";
 import {
     register,
     login,
+    lineLogin,
     getSession,
     extendSession,
     logout,
@@ -39,7 +40,7 @@ router.post("/register", register);
 
 // เข้าสู่ระบบด้วย Username / Password
 router.post("/login", login);
-
+router.post("/line-login", lineLogin);
 // ========================================
 // SESSION MANAGEMENT
 // ========================================

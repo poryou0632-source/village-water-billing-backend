@@ -406,6 +406,141 @@ export async function login(req, res) {
     }
 }
 
+
+// ==========================================
+// เข้าสู่ระบบด้วย LINE
+// POST /api/auth/line-login
+// ==========================================
+export async function lineLogin(req, res) {
+    try {
+        const { lineIdToken } = req.body;
+
+        if (
+            !lineIdToken ||
+            typeof lineIdToken !== "string"
+        ) {
+            return res.status(400).json({
+                message: "ไม่พบข้อมูลยืนยันตัวตนจาก LINE"
+            });
+        }
+
+        if (!process.env.JWT_SECRET) {
+            console.error("JWT_SECRET is not configured");
+
+            return res.status(500).json({
+                message: "ระบบยืนยันตัวตนยังไม่ได้ตั้งค่า"
+            });
+        }
+
+        // ตรวจสอบ ID Token กับ LINE Server
+        const lineIdentity = await verifyLineIdToken(lineIdToken);
+
+        if (!lineIdentity) {
+            return res.status(401).json({
+                message: "การยืนยันตัวตนผ่าน LINE ไม่สำเร็จ กรุณาลองใหม่"
+            });
+        }
+
+        // ค้นหาบัญชีที่ผูกกับ LINE User ID
+        // อนุญาตเฉพาะบัญชีลูกบ้านที่ Active
+        const [users] = await pool.execute(
+            `SELECT
+                UserID,
+                CustomerID,
+                Username,
+                Role,
+                Status
+             FROM users
+             WHERE LineUserID = ?
+               AND Role = 'Resident'
+             LIMIT 1`,
+            [lineIdentity.LineUserID]
+        );
+
+        if (users.length === 0) {
+            return res.status(404).json({
+                message: "ไม่พบบัญชีลูกบ้านที่เชื่อมต่อกับ LINE นี้ กรุณาตรวจสอบบัญชีหรือติดต่อเจ้าหน้าที่"
+            });
+        }
+
+        const user = users[0];
+
+        if (user.Status !== "Active") {
+            return res.status(403).json({
+                message: "บัญชีของคุณยังไม่พร้อมใช้งาน กรุณาติดต่อผู้ดูแลระบบ"
+            });
+        }
+
+        // สร้าง Session ID ใหม่
+        const sessionId = randomUUID();
+
+        const deviceInfo = String(
+            req.headers["user-agent"] || "Unknown device"
+        ).slice(0, 255);
+
+        // บันทึก Session ลงฐานข้อมูล
+        await pool.execute(
+            `INSERT INTO user_sessions
+                (
+                    SessionID,
+                    UserID,
+                    DeviceInfo,
+                    LastActivityAt,
+                    ExpiresAt
+                )
+             VALUES (
+                ?,
+                ?,
+                ?,
+                CURRENT_TIMESTAMP,
+                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 15 MINUTE)
+             )`,
+            [
+                sessionId,
+                user.UserID,
+                deviceInfo
+            ]
+        );
+
+        // สร้าง JWT ด้วยรูปแบบเดียวกับ Username / Password
+        const token = jwt.sign(
+            {
+                sub: String(user.UserID),
+                role: user.Role,
+                sid: sessionId
+            },
+            process.env.JWT_SECRET,
+            {
+                expiresIn: "2h",
+                issuer: "smart-village",
+                algorithm: "HS256"
+            }
+        );
+
+        return res.json({
+            message: "เข้าสู่ระบบด้วย LINE สำเร็จ",
+            token,
+            session: {
+                SessionID: sessionId,
+                IdleTimeoutMinutes: 15
+            },
+            user: {
+                UserID: user.UserID,
+                CustomerID: user.CustomerID,
+                Username: user.Username,
+                Role: user.Role
+            }
+        });
+
+    } catch (error) {
+        console.error("LINE Login error:", error);
+
+        return res.status(500).json({
+            message: "เกิดข้อผิดพลาดในการเข้าสู่ระบบด้วย LINE"
+        });
+    }
+}
+
 // ==========================================
 // ตรวจสอบสถานะ Session
 // GET /api/auth/session
