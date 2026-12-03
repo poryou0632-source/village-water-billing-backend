@@ -8,12 +8,14 @@ import { pool } from "../config/db.js";
 // ==========================================
 // ตรวจสอบ LINE ID Token กับ LINE Server
 // ==========================================
+
 async function verifyLineIdToken(idToken) {
     if (!process.env.LINE_CHANNEL_ID) {
         throw new Error("LINE_CHANNEL_ID is not configured");
     }
 
     if (!idToken || typeof idToken !== "string") {
+        console.warn("[LINE VERIFY] Missing ID Token");
         return null;
     }
 
@@ -31,18 +33,34 @@ async function verifyLineIdToken(idToken) {
         }
     );
 
-    if (!response.ok) {
+    const responseText = await response.text();
+
+    let data;
+
+    try {
+        data = JSON.parse(responseText);
+    } catch {
+        console.error("[LINE VERIFY] Invalid JSON response", {
+            status: response.status
+        });
         return null;
     }
 
-    const data = await response.json();
-
     console.info("[LINE TOKEN AUD DEBUG]", {
-        aud: data.aud,
-        configuredChannelId: process.env.LINE_CHANNEL_ID,
+        httpStatus: response.status,
+        channelIdConfigured: Boolean(process.env.LINE_CHANNEL_ID),
+        aud: data.aud || null,
         audMatches: data.aud === process.env.LINE_CHANNEL_ID,
-        subLength: data.sub?.length
+        issuerMatches: data.iss === "https://access.line.me",
+        hasSub: Boolean(data.sub),
+        subLength: data.sub?.length || 0,
+        error: data.error || null,
+        errorDescription: data.error_description || null
     });
+
+    if (!response.ok) {
+        return null;
+    }
 
     if (
         !data.sub ||
