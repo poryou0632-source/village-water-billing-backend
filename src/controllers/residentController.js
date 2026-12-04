@@ -538,13 +538,31 @@ export async function submitResidentPayment(req, res, next) {
             );
         }
 
+        console.log("[PAYMENT DEBUG] Before finalizeResidentPayment", {
+            paymentID: paymentDraft.PaymentID,
+            billID: paymentDraft.BillID,
+            customerID
+        });
+
         const result = await finalizeResidentPayment(
             customerID,
             paymentDraft.PaymentID,
             uploadedFile.fileId
         );
 
+        console.log("[PAYMENT DEBUG] After finalizeResidentPayment", {
+            paymentID: result.PaymentID,
+            billID: result.BillID,
+            status: result.Status
+        });
+        
         finalized = true;
+
+        console.log("[PAYMENT DEBUG] Sending response to frontend", {
+            paymentID: result.PaymentID,
+            billID: result.BillID,
+            status: result.Status
+        });
 
         return res.status(201).json({
             success: true,
