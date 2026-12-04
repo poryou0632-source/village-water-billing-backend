@@ -40,7 +40,7 @@ function generateLinkToken() {
 
 function verifyLineSignature(rawBody, signature) {
     const channelSecret = process.env.LINE_MESSAGING_CHANNEL_SECRET;
-    
+
     if (!channelSecret || !signature || !Buffer.isBuffer(rawBody)) {
         return false;
     }
@@ -84,6 +84,14 @@ async function replyLineMessage(replyToken, message) {
     }
 
     try {
+        const messageObject =
+            typeof message === "string"
+                ? {
+                    type: "text",
+                    text: message
+                }
+                : message;
+
         const response = await fetch(
             "https://api.line.me/v2/bot/message/reply",
             {
@@ -94,12 +102,7 @@ async function replyLineMessage(replyToken, message) {
                 },
                 body: JSON.stringify({
                     replyToken,
-                    messages: [
-                        {
-                            type: "text",
-                            text: message
-                        }
-                    ]
+                    messages: [messageObject]
                 })
             }
         );
@@ -128,6 +131,137 @@ async function replyLineMessage(replyToken, message) {
     }
 }
 
+function buildGuideMenu() {
+    const topics = [
+        ["สมัครสมาชิก", "register"],
+        ["เข้าสู่ระบบ", "login"],
+        ["ประวัติการใช้น้ำ", "history"],
+        ["วิธีชำระค่าน้ำ", "payment"],
+        ["ตรวจสอบบิลค่าน้ำ", "bill"],
+        ["ติดต่อเจ้าหน้าที่", "contact"]
+    ];
+
+    return {
+        type: "flex",
+        altText: "คู่มือการใช้งานระบบค่าน้ำโสกเดื่อ",
+        contents: {
+            type: "bubble",
+            size: "giga",
+            header: {
+                type: "box",
+                layout: "vertical",
+                backgroundColor: "#E8F5E9",
+                paddingAll: "18px",
+                contents: [
+                    {
+                        type: "text",
+                        text: "💧 คู่มือการใช้งาน",
+                        weight: "bold",
+                        size: "xl",
+                        color: "#164B38"
+                    },
+                    {
+                        type: "text",
+                        text: "ระบบค่าน้ำหมู่บ้านโสกเดื่อ",
+                        size: "sm",
+                        color: "#527568",
+                        margin: "sm"
+                    }
+                ]
+            },
+            body: {
+                type: "box",
+                layout: "vertical",
+                spacing: "md",
+                paddingAll: "16px",
+                contents: [
+                    {
+                        type: "text",
+                        text: "เลือกหัวข้อที่ต้องการศึกษา",
+                        size: "sm",
+                        color: "#666666",
+                        wrap: true
+                    },
+                    ...topics.map(([label, id], index) => ({
+                        type: "button",
+                        style: "secondary",
+                        height: "md",
+                        color: "#EAF3EE",
+                        action: {
+                            type: "postback",
+                            label: `${index + 1}. ${label}`,
+                            data: `action=guide&topic=${id}`,
+                            displayText: `คู่มือ${label}`
+                        }
+                    }))
+                ]
+            },
+            footer: {
+                type: "box",
+                layout: "vertical",
+                contents: [
+                    {
+                        type: "text",
+                        text: "หากต้องการความช่วยเหลือเพิ่มเติม กรุณาเลือกติดต่อเจ้าหน้าที่",
+                        size: "xs",
+                        color: "#888888",
+                        wrap: true
+                    }
+                ]
+            }
+        }
+    };
+}
+
+const GUIDE_CONTENT = {
+    register:
+        "💧 วิธีสมัครสมาชิก\n\n" +
+        "1. เปิดเมนู LINE แล้วกด “บัญชีของฉัน”\n" +
+        "2. เลือกสมัครสมาชิกผ่าน LINE\n" +
+        "3. กรอกรหัสผู้ใช้น้ำ (CustomerCode) ให้ตรงกับที่ระบุในบิลทุกตัวอักษร เช่น S001\n" +
+        "4. กรอกบ้านเลขที่ เบอร์โทรศัพท์ ชื่อผู้ใช้ และรหัสผ่าน\n" +
+        "5. ส่งคำขอสมัครและรอเจ้าหน้าที่อนุมัติ\n\n" +
+        "เมื่อได้รับอนุมัติแล้วจึงจะสามารถเข้าสู่ระบบได้",
+
+    login:
+        "🔐 วิธีเข้าสู่ระบบ\n\n" +
+        "1. เปิด LINE OA แล้วกดเมนู “บัญชีของฉัน”\n" +
+        "2. เข้าสู่หน้าระบบค่าน้ำ\n" +
+        "3. เลือกเข้าสู่ระบบด้วย LINE หรือกรอกชื่อผู้ใช้และรหัสผ่านที่สมัครไว้\n" +
+        "4. กดเข้าสู่ระบบ\n\n" +
+        "หมายเหตุ: การสมัครสมาชิกต้องได้รับอนุมัติจากเจ้าหน้าที่ก่อน",
+
+    history:
+        "📊 วิธีดูประวัติการใช้น้ำ\n\n" +
+        "1. เปิด Rich Menu ใน LINE\n" +
+        "2. เลือก “ประวัติการใช้น้ำ”\n" +
+        "3. เข้าสู่ระบบหากระบบร้องขอ\n" +
+        "4. ตรวจสอบข้อมูลการใช้น้ำย้อนหลังตามที่ระบบแสดง",
+
+    payment:
+        "💳 วิธีชำระค่าน้ำ\n\n" +
+        "1. เลือกเมนู “ตรวจสอบ / ชำระค่าน้ำ”\n" +
+        "2. เลือกบิลที่ต้องการชำระ\n" +
+        "3. ตรวจสอบยอดเงินและสแกน QR Code\n" +
+        "4. ชำระเงินผ่านแอปธนาคาร\n" +
+        "5. กลับมาอัปโหลดรูปหลักฐานการชำระเงิน\n" +
+        "6. รอเจ้าหน้าที่ตรวจสอบและยืนยันการชำระเงิน",
+
+    bill:
+        "🧾 วิธีตรวจสอบบิลค่าน้ำ\n\n" +
+        "1. เปิด Rich Menu ใน LINE\n" +
+        "2. เลือก “ตรวจสอบ / ชำระค่าน้ำ”\n" +
+        "3. เข้าสู่ระบบหากระบบร้องขอ\n" +
+        "4. เลือกบิลที่ต้องการตรวจสอบ\n" +
+        "5. ตรวจสอบยอดค่าน้ำ วันครบกำหนด และสถานะการชำระเงิน",
+
+    contact:
+        "💬 วิธีติดต่อเจ้าหน้าที่\n\n" +
+        "1. เปิด Rich Menu ใน LINE\n" +
+        "2. เลือก “ติดต่อเจ้าหน้าที่”\n" +
+        "3. พิมพ์รายละเอียดหรือปัญหาที่ต้องการสอบถาม\n" +
+        "4. เจ้าหน้าที่จะตรวจสอบและติดต่อกลับ"
+};
 
 // ==========================================
 // HELPER: EXTRACT LINK TOKEN FROM MESSAGE
@@ -495,6 +629,30 @@ export async function handleLineWebhook(req, res) {
         // ประมวลผล Event หลังจากตอบรับแล้ว
         for (const event of events) {
             try {
+                
+        // รองรับการกดปุ่มเลือกคู่มือ (Postback)
+        if (
+            event.type === "postback" &&
+            event.source?.type === "user" &&
+            event.replyToken
+        ) {
+            const params = new URLSearchParams(
+                event.postback?.data || ""
+            );
+
+            if (params.get("action") === "guide") {
+                const topic = params.get("topic");
+
+                await replyLineMessage(
+                    event.replyToken,
+                    GUIDE_CONTENT[topic] ||
+                    "ไม่พบคู่มือหัวข้อนี้ กรุณาเลือกคู่มือใหม่อีกครั้งครับ"
+                );
+            }
+
+            continue;
+        }
+
                 if (
                     event.type !== "message" ||
                     event.message?.type !== "text" ||
@@ -508,14 +666,23 @@ export async function handleLineWebhook(req, res) {
                 const lineUserId = event.source.userId;
                 const messageText = event.message.text || "";
 
+                const normalizedText = messageText.trim();
+                if (
+                    ["คู่มือ", "คู่มือการใช้งาน", "วิธีใช้งาน"]
+                        .includes(normalizedText)
+                ) {
+                    await replyLineMessage(
+                        event.replyToken,
+                        buildGuideMenu()
+                    );
+                    continue;
+                }
+
+               
                 const token = extractLinkToken(messageText);
 
                 if (!token) {
-                    await replyLineMessage(
-                        event.replyToken,
-                        "ยินดีต้อนรับสู่ระบบจัดการค่าน้ำหมู่บ้านโสกเดื่อ 💧\n\nหากต้องการเชื่อมบัญชีลูกบ้าน กรุณาส่งรหัสในรูปแบบ:\nLINK XXXXXXXXXX\n\nรหัสสามารถสร้างได้จากเว็บไซต์หลังเข้าสู่ระบบ"
-                    );
-
+                    // ข้อความทั่วไปให้ LINE OA Manager จัดการ Auto Reply
                     continue;
                 }
 
