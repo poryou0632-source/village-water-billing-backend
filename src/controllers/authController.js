@@ -2,7 +2,11 @@
 
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { randomUUID } from "crypto";
+import {
+    randomUUID,
+    randomBytes,
+    createHash
+} from "crypto";
 import { pool } from "../config/db.js";
 
 // ==========================================
@@ -46,17 +50,6 @@ async function verifyLineIdToken(idToken) {
         return null;
     }
 
-    console.info("[LINE TOKEN AUD DEBUG]", {
-        httpStatus: response.status,
-        channelIdConfigured: Boolean(process.env.LINE_CHANNEL_ID),
-        aud: data.aud || null,
-        audMatches: data.aud === process.env.LINE_CHANNEL_ID,
-        issuerMatches: data.iss === "https://access.line.me",
-        hasSub: Boolean(data.sub),
-        subLength: data.sub?.length || 0,
-        error: data.error || null,
-        errorDescription: data.error_description || null
-    });
 
     if (!response.ok) {
         return null;
@@ -137,11 +130,6 @@ export async function register(req, res) {
 
         const lineUserID = lineIdentity.LineUserID;
 
-        console.info("[LINE REGISTER DEBUG]", {
-            lineUserIdLength: lineUserID.length,
-            lineUserIdPrefix: lineUserID.slice(0, 5),
-            lineUserIdSuffix: lineUserID.slice(-4)
-        });
 
         // ค้นหาลูกบ้าน
         const [customers] = await pool.execute(
@@ -444,7 +432,6 @@ export async function login(req, res) {
 // ==========================================
 export async function lineLogin(req, res) {
     try {
-        console.info("[LINE LOGIN] Starting LINE Login");
 
         const { lineIdToken } = req.body;
 
@@ -453,7 +440,6 @@ export async function lineLogin(req, res) {
             !lineIdToken ||
             typeof lineIdToken !== "string"
         ) {
-            console.warn("[LINE LOGIN] Missing ID Token");
 
             return res.status(400).json({
                 message: "ไม่พบข้อมูลยืนยันตัวตนจาก LINE"
@@ -485,7 +471,6 @@ export async function lineLogin(req, res) {
             !lineIdentity ||
             !lineIdentity.LineUserID
         ) {
-            console.warn("[LINE LOGIN] LINE identity verification failed");
 
             return res.status(401).json({
                 message: "การยืนยันตัวตนผ่าน LINE ไม่สำเร็จ กรุณาลองใหม่"
@@ -494,40 +479,8 @@ export async function lineLogin(req, res) {
 
         const lineUserId = lineIdentity.LineUserID;
 
-        console.info("[LINE LOGIN DEBUG]", {
-            lineUserIdLength: lineUserId.length,
-            lineUserIdPrefix: lineUserId.slice(0, 5),
-            lineUserIdSuffix: lineUserId.slice(-4)
-        });
 
-        // 5. ตรวจสอบข้อมูล LINE User ID
-        // ไม่บันทึก ID Token หรือ JWT ลง Logs
-        const maskedLineUserId =
-            lineUserId.length > 10
-                ? `${lineUserId.slice(0, 5)}...${lineUserId.slice(-4)}`
-                : "********";
-
-        console.info("[LINE VERIFY DEBUG]", {
-            channelIdConfigured: Boolean(process.env.LINE_CHANNEL_ID),
-            lineUserIdLength: lineUserId.length,
-            issuerValid: true
-        });
-
-        // 6. เปรียบเทียบกับบัญชีทดสอบ testLINE
-        // ใช้เพื่อตรวจสอบชั่วคราวเท่านั้น
-        const testLineUserId =
-            "U073e0aa616556b3c632294738460a5c6";
-
-        const matchesTestAccount =
-            lineUserId === testLineUserId;
-
-        console.info("[LINE LOGIN DEBUG]", {
-            LineUserID: maskedLineUserId,
-            lineUserIdLength: lineUserId.length,
-            matchesTestAccount
-        });
-
-        // 7. ค้นหาบัญชีลูกบ้านที่ผูกกับ LINE
+        // ค้นหาบัญชีลูกบ้านที่ผูกกับ LINE
         const [users] = await pool.execute(
             `SELECT
                 UserID,
@@ -542,17 +495,9 @@ export async function lineLogin(req, res) {
             [lineUserId]
         );
 
-        console.info("[LINE LOGIN] User lookup result", {
-            found: users.length > 0,
-            userCount: users.length
-        });
 
         // 8. ไม่พบบัญชีที่เชื่อมกับ LINE
         if (users.length === 0) {
-            console.warn("[LINE LOGIN] No linked resident account found", {
-                LineUserID: maskedLineUserId,
-                matchesTestAccount
-            });
 
             return res.status(404).json({
                 message: "ไม่พบบัญชีลูกบ้านที่เชื่อมต่อกับ LINE นี้ กรุณาตรวจสอบบัญชีหรือติดต่อเจ้าหน้าที่"
@@ -561,20 +506,9 @@ export async function lineLogin(req, res) {
 
         const user = users[0];
 
-        console.info("[LINE LOGIN] Resident account found", {
-            UserID: user.UserID,
-            CustomerID: user.CustomerID,
-            Username: user.Username,
-            Role: user.Role,
-            Status: user.Status
-        });
 
         // 9. ตรวจสอบสถานะบัญชี
         if (user.Status !== "Active") {
-            console.warn("[LINE LOGIN] Account is inactive", {
-                UserID: user.UserID,
-                Status: user.Status
-            });
 
             return res.status(403).json({
                 message: "บัญชีของคุณยังไม่พร้อมใช้งาน กรุณาติดต่อผู้ดูแลระบบ"
@@ -588,10 +522,7 @@ export async function lineLogin(req, res) {
             req.headers["user-agent"] || "Unknown device"
         ).slice(0, 255);
 
-        // 11. บันทึก Session ลงฐานข้อมูล
-        console.info("[LINE LOGIN] Creating user session", {
-            UserID: user.UserID
-        });
+        // บันทึก Session ลงฐานข้อมูล
 
         await pool.execute(
             `INSERT INTO user_sessions
@@ -616,9 +547,6 @@ export async function lineLogin(req, res) {
             ]
         );
 
-        console.info("[LINE LOGIN] Session created successfully", {
-            UserID: user.UserID
-        });
 
         // 12. สร้าง JWT ด้วยรูปแบบเดียวกับ Username / Password
         const token = jwt.sign(
@@ -635,11 +563,6 @@ export async function lineLogin(req, res) {
             }
         );
 
-        console.info("[LINE LOGIN] JWT created successfully", {
-            UserID: user.UserID,
-            CustomerID: user.CustomerID,
-            Role: user.Role
-        });
 
         // 13. ส่งผลการเข้าสู่ระบบกลับ Frontend
         return res.status(200).json({
@@ -671,6 +594,290 @@ export async function lineLogin(req, res) {
     }
 }
 
+
+// ==========================================
+// รีเซ็ตรหัสผ่านลูกบ้านผ่าน LINE
+// POST /api/auth/password-reset/verify-line
+// ==========================================
+
+export async function verifyLinePasswordReset(req, res) {
+    try {
+        const { Username, lineIdToken } = req.body;
+
+        if (
+            !Username ||
+            typeof Username !== "string" ||
+            !Username.trim() ||
+            Username.trim().length > 50 ||
+            !lineIdToken ||
+            typeof lineIdToken !== "string"
+        ) {
+            return res.status(400).json({
+                message: "กรุณากรอกชื่อผู้ใช้และยืนยันตัวตนผ่าน LINE"
+            });
+        }
+
+        if (!process.env.LINE_CHANNEL_ID) {
+            return res.status(500).json({
+                message: "ระบบ LINE Login ยังไม่ได้ตั้งค่า"
+            });
+        }
+
+        // ตรวจสอบ LINE ID Token กับ LINE Server
+        const lineIdentity = await verifyLineIdToken(lineIdToken);
+
+        if (!lineIdentity?.LineUserID) {
+            return res.status(401).json({
+                message: "การยืนยันตัวตนผ่าน LINE ไม่สำเร็จ"
+            });
+        }
+
+        // ค้นหาบัญชีลูกบ้านที่ตรงกับ Username และ LINE
+        const [users] = await pool.execute(
+            `SELECT UserID, Username, Role, Status
+             FROM users
+             WHERE Username = ?
+               AND LineUserID = ?
+               AND Role = 'Resident'
+             LIMIT 1`,
+            [
+                Username.trim(),
+                lineIdentity.LineUserID
+            ]
+        );
+
+        if (
+            users.length === 0 ||
+            users[0].Status !== "Active"
+        ) {
+            return res.status(401).json({
+                message: "ไม่สามารถยืนยันบัญชีได้ กรุณาตรวจสอบข้อมูล"
+            });
+        }
+
+        const user = users[0];
+
+        // สร้าง Token แบบสุ่มที่คาดเดาไม่ได้
+        const resetToken = randomBytes(32).toString("hex");
+
+        // จัดเก็บเฉพาะ SHA-256 Hash ลงฐานข้อมูล
+        const tokenHash = createHash("sha256")
+            .update(resetToken)
+            .digest("hex");
+
+        const connection = await pool.getConnection();
+
+        try {
+            await connection.beginTransaction();
+
+            // ล็อกบัญชีผู้ใช้ระหว่างสร้าง Reset Token
+            const [lockedUsers] = await connection.execute(
+                `SELECT UserID
+                 FROM users
+                 WHERE UserID = ?
+                   AND Role = 'Resident'
+                   AND Status = 'Active'
+                 LIMIT 1
+                 FOR UPDATE`,
+                [user.UserID]
+            );
+
+            if (lockedUsers.length === 0) {
+                await connection.rollback();
+
+                return res.status(401).json({
+                    message: "ไม่สามารถยืนยันบัญชีได้ กรุณาตรวจสอบข้อมูล"
+                });
+            }
+
+            // ยกเลิก Reset Token เก่าที่ยังไม่ได้ใช้
+            await connection.execute(
+                `UPDATE password_reset_tokens
+                 SET UsedAt = CURRENT_TIMESTAMP
+                 WHERE UserID = ?
+                   AND UsedAt IS NULL`,
+                [user.UserID]
+            );
+
+            // สร้าง Token ใหม่ อายุ 5 นาที
+            await connection.execute(
+                `INSERT INTO password_reset_tokens
+                 (UserID, TokenHash, ExpiresAt)
+                 VALUES (
+                    ?,
+                    ?,
+                    DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 5 MINUTE)
+                 )`,
+                [user.UserID, tokenHash]
+            );
+
+            await connection.commit();
+
+        } catch (error) {
+            await connection.rollback();
+            throw error;
+
+        } finally {
+            connection.release();
+        }
+
+        return res.json({
+            success: true,
+            message: "ยืนยันตัวตนสำเร็จ กรุณาตั้งรหัสผ่านใหม่",
+            resetToken,
+            expiresIn: 300
+        });
+
+    } catch (error) {
+        console.error("Password reset verification error:", error);
+
+        return res.status(500).json({
+            message: "ไม่สามารถดำเนินการรีเซ็ตรหัสผ่านได้"
+        });
+    }
+}
+
+
+// ==========================================
+// ยืนยันการเปลี่ยนรหัสผ่านใหม่
+// POST /api/auth/password-reset/confirm
+// ==========================================
+
+export async function confirmPasswordReset(req, res) {
+    let connection;
+
+    try {
+        const { resetToken, newPassword } = req.body;
+
+        if (
+            !resetToken ||
+            typeof resetToken !== "string" ||
+            !newPassword ||
+            typeof newPassword !== "string"
+        ) {
+            return res.status(400).json({
+                message: "กรุณากรอกข้อมูลให้ครบถ้วน"
+            });
+        }
+
+        if (!/^[a-f0-9]{64}$/i.test(resetToken)) {
+            return res.status(400).json({
+                message: "Reset Token ไม่ถูกต้องหรือหมดอายุ"
+            });
+        }
+        const passwordBytes = Buffer.byteLength(newPassword, "utf8");
+
+        if (newPassword.length < 8 || passwordBytes > 72) {
+            return res.status(400).json({
+                message: "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร และมีขนาดไม่เกิน 72 bytes"
+            });
+        }
+
+        const tokenHash = createHash("sha256")
+            .update(resetToken)
+            .digest("hex");
+
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+
+        // ล็อก Token เพื่อป้องกันการใช้ซ้ำพร้อมกัน
+        const [tokens] = await connection.execute(
+            `SELECT ResetID, UserID
+             FROM password_reset_tokens
+             WHERE TokenHash = ?
+               AND UsedAt IS NULL
+               AND ExpiresAt > CURRENT_TIMESTAMP
+             LIMIT 1
+             FOR UPDATE`,
+            [tokenHash]
+        );
+
+        if (tokens.length === 0) {
+            await connection.rollback();
+
+            return res.status(400).json({
+                message: "Reset Token ไม่ถูกต้อง ถูกใช้แล้ว หรือหมดอายุ"
+            });
+        }
+
+        const reset = tokens[0];
+
+        // เข้ารหัสรหัสผ่านหลังตรวจสอบ Token แล้ว เพื่อลดภาระจากคำขอ Token ที่ไม่ถูกต้อง
+        const passwordHash = await bcrypt.hash(newPassword, 12);
+
+        // เปลี่ยนรหัสผ่าน
+        const [updateResult] = await connection.execute(
+            `UPDATE users
+             SET PasswordHash = ?,
+                 UpdatedAt = CURRENT_TIMESTAMP
+             WHERE UserID = ?
+               AND Role = 'Resident'
+               AND Status = 'Active'`,
+            [
+                passwordHash,
+                reset.UserID
+            ]
+        );
+
+        if (updateResult.affectedRows !== 1) {
+            throw new Error("ไม่สามารถเปลี่ยนรหัสผ่านได้");
+        }
+
+        // ทำเครื่องหมายว่า Token ถูกใช้แล้ว
+        await connection.execute(
+            `UPDATE password_reset_tokens
+             SET UsedAt = CURRENT_TIMESTAMP
+             WHERE ResetID = ?
+               AND UsedAt IS NULL`,
+            [reset.ResetID]
+        );
+
+        // ยกเลิก Session เดิมทุกอุปกรณ์
+        await connection.execute(
+            `UPDATE user_sessions
+             SET RevokedAt = CURRENT_TIMESTAMP
+             WHERE UserID = ?
+               AND RevokedAt IS NULL`,
+            [reset.UserID]
+        );
+
+        // ยกเลิก Reset Token อื่นทั้งหมดของบัญชีนี้
+        await connection.execute(
+            `UPDATE password_reset_tokens
+             SET UsedAt = CURRENT_TIMESTAMP
+             WHERE UserID = ?
+               AND UsedAt IS NULL`,
+            [reset.UserID]
+        );
+
+        await connection.commit();
+
+        return res.json({
+            success: true,
+            message: "เปลี่ยนรหัสผ่านสำเร็จ กรุณาเข้าสู่ระบบใหม่"
+        });
+
+    } catch (error) {
+        if (connection) {
+            try {
+                await connection.rollback();
+            } catch (rollbackError) {
+                console.error("Password reset rollback error:", rollbackError);
+            }
+        }
+
+        console.error("Confirm password reset error:", error);
+
+        return res.status(500).json({
+            message: "ไม่สามารถเปลี่ยนรหัสผ่านได้"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+}
 
 // ==========================================
 // ตรวจสอบสถานะ Session
