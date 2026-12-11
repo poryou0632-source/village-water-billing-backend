@@ -1298,13 +1298,16 @@ export async function reviewRegistrationRequest(req, res) {
             ]
         );
 
-        // อัปเดตเบอร์โทรศัพท์ลูกบ้าน
+        
+        // อัปเดตข้อมูลลูกบ้านจากคำขอสมัครสมาชิก
         await connection.execute(
             `UPDATE customers
-             SET Phone = ?,
-                 UpdatedAt = CURRENT_TIMESTAMP
-             WHERE CustomerID = ?`,
+            SET HouseNo = ?,
+                Phone = ?,
+                UpdatedAt = CURRENT_TIMESTAMP
+            WHERE CustomerID = ?`,
             [
+                request.HouseNo,
                 request.Phone,
                 request.CustomerID
             ]
