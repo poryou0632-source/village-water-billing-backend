@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 console.log("✅ meterRoutes Loaded");
@@ -5,15 +6,14 @@ console.log("✅ meterRoutes Loaded");
 import {
     getAllMeterReadings,
     getMeterReadingById,
+    getMeterReadingHistoryByMeterId,
     createMeterReading,
     createMeterReadingDraft,
     updateMeterReading,
     deleteMeterReading
 } from "../controllers/meterController.js";
 
-
 const router = Router();
-
 
 // =====================================================
 // GET /api/meter-readings
@@ -23,6 +23,18 @@ const router = Router();
 router.get(
     "/",
     getAllMeterReadings
+);
+
+
+// =====================================================
+// GET /api/meter-readings/history/:meterId
+// ดึงประวัติการอ่านมิเตอร์ทั้งหมดตาม MeterID
+// ต้องอยู่ก่อน /:id
+// =====================================================
+
+router.get(
+    "/history/:meterId",
+    getMeterReadingHistoryByMeterId
 );
 
 
@@ -39,13 +51,7 @@ router.get(
 
 // =====================================================
 // POST /api/meter-readings/draft
-//
 // สร้าง ReadingID ก่อนเริ่ม OCR
-//
-// ใช้กรณี:
-// - ยังไม่มี ReadingID
-// - Meter Reader กดถ่ายรูป
-// - ยังไม่มี CurrentReading
 // =====================================================
 
 router.post(
@@ -56,9 +62,7 @@ router.post(
 
 // =====================================================
 // POST /api/meter-readings
-//
-// สร้าง Meter Reading จริง
-// ใช้ตอนมี CurrentReading แล้ว
+// สร้าง Meter Reading จริง เมื่อมี CurrentReading แล้ว
 // =====================================================
 
 router.post(
@@ -69,7 +73,6 @@ router.post(
 
 // =====================================================
 // PUT /api/meter-readings/:id
-//
 // แก้ไข CurrentReading
 // =====================================================
 
@@ -81,6 +84,7 @@ router.put(
 
 // =====================================================
 // DELETE /api/meter-readings/:id
+// ลบ Meter Reading ตาม ReadingID
 // =====================================================
 
 router.delete(

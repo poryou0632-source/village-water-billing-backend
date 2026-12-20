@@ -1,12 +1,17 @@
-
 import { pool } from "../config/db.js";
 import { generateInvoicePDF } from "../utils/invoiceGenerator.js";
+import QRCode from "qrcode";
+import { randomBytes } from "node:crypto";
 
 const PRICE_PER_UNIT = 6;
 
 // =====================================
 // Helpers
 // =====================================
+
+function createPublicToken() {
+    return randomBytes(32).toString("hex");
+}
 
 function validateMonth(month) {
     if (
@@ -578,6 +583,7 @@ export async function generateBills(month) {
             // ---------------------------------
             // 9. สร้างบิลใหม่
             // ---------------------------------
+            const publicToken = createPublicToken();
 
             await connection.query(
                 `
@@ -589,9 +595,10 @@ export async function generateBills(month) {
                     Amount,
                     IssueDate,
                     DueDate,
-                    Status
+                    Status,
+                    PublicToken
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Unpaid')
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Unpaid', ?)
                 `,
                 [
                     reading.CustomerID,
@@ -600,12 +607,15 @@ export async function generateBills(month) {
                     usage,
                     amount,
                     issueDate,
-                    dueDate
+                    dueDate,
+                    publicToken
                 ]
             );
 
+            // เพิ่มตัวนับจำนวนบิลที่สร้างสำเร็จ
             created++;
 
+            // ป้องกันการสร้างบิลซ้ำให้ลูกบ้านคนเดิมในรอบนี้
             customersWithBills.add(customerID);
             seenCustomers.add(customerID);
         }
@@ -646,12 +656,41 @@ export async function generateBills(month) {
 export async function exportBillingPDF(month, res) {
     validateMonth(month);
 
+    const frontendUrl = process.env.FRONTEND_PUBLIC_URL?.trim();
+
+    if (!frontendUrl) {
+        throw new Error(
+            "ไม่พบ FRONTEND_PUBLIC_URL ใน Backend .env"
+        );
+    }
+
+    let baseUrl;
+
+    try {
+        baseUrl = new URL(frontendUrl);
+    } catch {
+        throw new Error(
+            "FRONTEND_PUBLIC_URL ไม่ใช่ URL ที่ถูกต้อง"
+        );
+    }
+
+    if (!["http:", "https:"].includes(baseUrl.protocol)) {
+        throw new Error(
+            "FRONTEND_PUBLIC_URL ต้องเป็น HTTP หรือ HTTPS"
+        );
+    }
+
     const monthStart = `${month}-01`;
+
+    // =====================================
+    // 1. ดึงข้อมูลบิลประจำเดือน
+    // =====================================
 
     const [bills] = await pool.query(
         `
         SELECT
             b.BillID,
+            b.PublicToken,
 
             CONCAT(
                 'WTR',
@@ -674,7 +713,6 @@ export async function exportBillingPDF(month, res) {
             c.CustomerCode,
             c.CustomerName,
             c.HouseNo,
-            c.Phone,
 
             mr.PreviousReading,
             mr.CurrentReading,
@@ -702,8 +740,7 @@ export async function exportBillingPDF(month, res) {
             END AS OldMeterUsage,
 
             CASE
-                WHEN r.RequestID IS NOT NULL
-                THEN 1
+                WHEN r.RequestID IS NOT NULL THEN 1
                 ELSE 0
             END AS IsMeterReplacement
 
@@ -718,9 +755,15 @@ export async function exportBillingPDF(month, res) {
         LEFT JOIN meter_change_requests r
             ON r.NewMeterID = mr.MeterID
            AND r.Status = 'Approved'
-           AND r.ReplacementDate >= DATE_FORMAT(b.BillingMonth, '%Y-%m-01')
+           AND r.ReplacementDate >= DATE_FORMAT(
+                b.BillingMonth,
+                '%Y-%m-01'
+           )
            AND r.ReplacementDate < DATE_ADD(
-                DATE_FORMAT(b.BillingMonth, '%Y-%m-01'),
+                DATE_FORMAT(
+                    b.BillingMonth,
+                    '%Y-%m-01'
+                ),
                 INTERVAL 1 MONTH
            )
            AND r.ChangeConfirmedAt IS NOT NULL
@@ -729,7 +772,10 @@ export async function exportBillingPDF(month, res) {
             ON oldMr.ReadingID = r.ReadingID
 
         WHERE b.BillingMonth >= ?
-          AND b.BillingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+          AND b.BillingMonth < DATE_ADD(
+                ?,
+                INTERVAL 1 MONTH
+          )
 
         ORDER BY c.CustomerCode
         `,
@@ -737,10 +783,105 @@ export async function exportBillingPDF(month, res) {
     );
 
     if (bills.length === 0) {
-        throw new Error("ไม่พบใบแจ้งหนี้ในเดือนที่เลือก");
+        throw new Error(
+            "ไม่พบใบแจ้งหนี้ในเดือนที่เลือก"
+        );
     }
 
-    const pdf = await generateInvoicePDF(bills);
+    // =====================================
+    // 2. สร้าง PublicToken ให้บิลเก่า
+    // =====================================
+
+    for (const bill of bills) {
+        if (!bill.PublicToken) {
+            const publicToken = createPublicToken();
+
+            await pool.query(
+                `
+                UPDATE bills
+                SET PublicToken = ?
+                WHERE BillID = ?
+                  AND PublicToken IS NULL
+                `,
+                [
+                    publicToken,
+                    bill.BillID
+                ]
+            );
+
+            // อ่าน Token กลับจากฐานข้อมูล
+            // เพื่อรองรับกรณีมีการ Export พร้อมกัน
+            const [tokenRows] = await pool.query(
+                `
+                SELECT PublicToken
+                FROM bills
+                WHERE BillID = ?
+                LIMIT 1
+                `,
+                [bill.BillID]
+            );
+
+            if (
+                tokenRows.length === 0 ||
+                !tokenRows[0].PublicToken
+            ) {
+                throw new Error(
+                    `ไม่สามารถสร้าง PublicToken สำหรับบิล ${bill.BillID} ได้`
+                );
+            }
+
+            bill.PublicToken = tokenRows[0].PublicToken;
+        }
+    }
+
+    // =====================================
+    // 3. สร้าง QR สำหรับเปิดรายละเอียดบิล
+    // =====================================
+
+    const billsWithQR = await Promise.all(
+        bills.map(async (bill) => {
+            if (!bill.PublicToken) {
+                throw new Error(
+                    `บิล ${bill.BillID} ไม่มี PublicToken`
+                );
+            }
+
+            const billUrl = new URL(baseUrl.toString());
+
+            // หน้า Public Bill ไม่ต้อง Login
+            billUrl.searchParams.set(
+                "page",
+                "public-bill"
+            );
+
+            // ใช้ Token แทน BillID
+            billUrl.searchParams.set(
+                "token",
+                bill.PublicToken
+            );
+
+            const qrDataUrl = await QRCode.toDataURL(
+                billUrl.toString(),
+                {
+                    type: "image/png",
+                    width: 300,
+                    margin: 1,
+                    errorCorrectionLevel: "M"
+                }
+            );
+
+            return {
+                ...bill,
+                BillQrDataUrl: qrDataUrl
+            };
+        })
+    );
+
+    // =====================================
+    // 4. สร้างไฟล์ PDF
+    // =====================================
+
+    const pdf = await generateInvoicePDF(billsWithQR);
 
     const pdfBuffer = Buffer.from(pdf);
 
@@ -748,8 +889,14 @@ export async function exportBillingPDF(month, res) {
         pdfBuffer.length < 5 ||
         pdfBuffer.subarray(0, 5).toString() !== "%PDF-"
     ) {
-        throw new Error("ไฟล์ PDF ที่สร้างขึ้นไม่ถูกต้อง");
+        throw new Error(
+            "ไฟล์ PDF ที่สร้างขึ้นไม่ถูกต้อง"
+        );
     }
+
+    // =====================================
+    // 5. ส่งไฟล์ PDF กลับ
+    // =====================================
 
     res.status(200);
 
@@ -775,7 +922,7 @@ export async function exportBillingPDF(month, res) {
 // GET /api/billing/:id
 // =====================================
 
-export async function getBillDetail(billId) {
+export async function getBillDetail(billId, customerId) {
     const [rows] = await pool.query(
         `
         SELECT
@@ -831,8 +978,7 @@ export async function getBillDetail(billId) {
             END AS OldMeterUsage,
 
             CASE
-                WHEN r.RequestID IS NOT NULL
-                THEN 1
+                WHEN r.RequestID IS NOT NULL THEN 1
                 ELSE 0
             END AS IsMeterReplacement
 
@@ -858,9 +1004,11 @@ export async function getBillDetail(billId) {
             ON oldMr.ReadingID = r.ReadingID
 
         WHERE b.BillID = ?
+          AND b.CustomerID = ?
+
         LIMIT 1
         `,
-        [billId]
+        [billId, customerId]
     );
 
     if (rows.length === 0) {
@@ -868,4 +1016,94 @@ export async function getBillDetail(billId) {
     }
 
     return rows[0];
+}
+
+// =====================================
+// GET /api/billing/public/:token
+// ดูรายละเอียดบิลผ่าน PublicToken
+// ไม่ต้อง Login
+// =====================================
+
+export async function getPublicBillDetail(token) {
+    const [rows] = await pool.query(
+        `
+        SELECT
+            b.BillID,
+
+            CONCAT(
+                'WTR',
+                DATE_FORMAT(b.BillingMonth, '%y%m'),
+                '-',
+                b.BillID
+            ) AS ReferenceNo,
+
+            b.BillingMonth AS BillMonth,
+            b.UsageUnit,
+            b.Amount,
+            b.IssueDate,
+            b.DueDate,
+            b.Status,
+
+            c.CustomerCode,
+            c.CustomerName,
+            c.HouseNo,
+
+            mr.PreviousReading,
+            mr.CurrentReading
+
+        FROM bills b
+
+        INNER JOIN customers c
+            ON b.CustomerID = c.CustomerID
+
+        INNER JOIN meter_readings mr
+            ON b.ReadingID = mr.ReadingID
+
+        WHERE b.PublicToken = ?
+        LIMIT 1
+        `,
+        [token]
+    );
+
+    if (rows.length === 0) {
+        return null;
+    }
+
+    return rows[0];
+}
+
+export async function backfillMissingPublicTokens() {
+    const [bills] = await pool.query(`
+        SELECT BillID
+        FROM bills
+        WHERE PublicToken IS NULL
+        ORDER BY BillID
+    `);
+
+    let updated = 0;
+
+    for (const bill of bills) {
+        const token = randomBytes(32).toString("hex");
+
+        const [result] = await pool.query(
+            `
+            UPDATE bills
+            SET PublicToken = ?
+            WHERE BillID = ?
+              AND PublicToken IS NULL
+            `,
+            [token, bill.BillID]
+        );
+
+        updated += result.affectedRows;
+    }
+
+    console.log(
+        `[PUBLIC TOKEN] Updated ${updated} of ${bills.length} bills`
+    );
+
+    return {
+        total: bills.length,
+        updated
+    };
 }

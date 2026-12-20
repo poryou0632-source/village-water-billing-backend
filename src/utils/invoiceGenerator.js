@@ -17,6 +17,7 @@ const __dirname = path.dirname(__filename);
 // =====================================
 
 export async function generateInvoicePDF(bills) {
+
     // ตรวจสอบข้อมูลใบแจ้งหนี้
     if (!Array.isArray(bills)) {
         throw new Error("ข้อมูลใบแจ้งหนี้ไม่ถูกต้อง");
@@ -45,7 +46,9 @@ export async function generateInvoicePDF(bills) {
     );
 
     // Render HTML จาก EJS
-    const html = ejs.render(template, { bills });
+    const html = ejs.render(template, {
+        bills
+    });
 
     // เปิด Chrome ผ่าน Puppeteer
     const browser = await puppeteer.launch({
@@ -57,35 +60,63 @@ export async function generateInvoicePDF(bills) {
     });
 
     try {
+
         const page = await browser.newPage();
 
-        // กำหนด Timeout เป็น 60 วินาที
+        // กำหนด Timeout
         page.setDefaultNavigationTimeout(60000);
         page.setDefaultTimeout(60000);
 
-        // โหลด HTML โดยไม่รอให้เครือข่ายเงียบสนิท
+        // ตั้งค่า Viewport สำหรับเครื่องพิมพ์ 58 mm
+        await page.setViewport({
+            width: 219,
+            height: 1000,
+            deviceScaleFactor: 1
+        });
+
+        // โหลด HTML
         await page.setContent(html, {
             waitUntil: "load",
             timeout: 60000
         });
 
-        // สร้าง PDF ขนาด A4
+        // รอให้ฟอนต์และรูปภาพพร้อม
+        await page.evaluate(async () => {
+            if (document.fonts) {
+                await document.fonts.ready;
+            }
+
+            const images = Array.from(
+                document.images
+            );
+
+            await Promise.all(
+                images.map(img => {
+                    if (img.complete) {
+                        return Promise.resolve();
+                    }
+
+                    return new Promise(resolve => {
+                        img.onload = resolve;
+                        img.onerror = resolve;
+                    });
+                })
+            );
+        });
+
+        // สร้าง PDF ตามขนาดที่กำหนดใน CSS ของ invoice.ejs
         const pdf = await page.pdf({
-            format: "A4",
             printBackground: true,
             preferCSSPageSize: true,
-            margin: {
-                top: "10mm",
-                right: "10mm",
-                bottom: "10mm",
-                left: "10mm"
-            }
+            displayHeaderFooter: false
         });
 
         return pdf;
 
     } finally {
-        // ปิด Chrome เสมอ แม้เกิดข้อผิดพลาด
+
+        // ปิด Chrome เสมอ
         await browser.close();
+
     }
 }
