@@ -106,7 +106,7 @@ router.get(
     getSession
 );
 
-// ต่ออายุ Session อีก 15 นาที
+// ต่ออายุ Session อีก 30 นาที
 router.post(
     "/session/extend",
     requireAuth,

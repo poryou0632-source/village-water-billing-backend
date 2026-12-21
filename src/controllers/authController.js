@@ -362,7 +362,7 @@ export async function login(req, res) {
         ).slice(0, 255);
 
         // บันทึก Session ลงฐานข้อมูล
-        // กำหนด Idle Timeout เริ่มต้น 15 นาที
+        // กำหนด Idle Timeout เริ่มต้น 30 นาที
         await pool.execute(
             `INSERT INTO user_sessions
                 (
@@ -377,7 +377,7 @@ export async function login(req, res) {
                 ?,
                 ?,
                 CURRENT_TIMESTAMP,
-                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 15 MINUTE)
+                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 30 MINUTE)
              )`,
             [
                 sessionId,
@@ -395,7 +395,7 @@ export async function login(req, res) {
             },
             process.env.JWT_SECRET,
             {
-                expiresIn: "2h",
+                expiresIn: "30d",
                 issuer: "smart-village",
                 algorithm: "HS256"
             }
@@ -406,7 +406,7 @@ export async function login(req, res) {
             token,
             session: {
                 SessionID: sessionId,
-                IdleTimeoutMinutes: 15
+                IdleTimeoutMinutes: 30
             },
             user: {
                 UserID: user.UserID,
@@ -538,7 +538,7 @@ export async function lineLogin(req, res) {
                 ?,
                 ?,
                 CURRENT_TIMESTAMP,
-                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 15 MINUTE)
+                DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 30 MINUTE)
              )`,
             [
                 sessionId,
@@ -557,7 +557,7 @@ export async function lineLogin(req, res) {
             },
             process.env.JWT_SECRET,
             {
-                expiresIn: "2h",
+                expiresIn: "30d",
                 issuer: "smart-village",
                 algorithm: "HS256"
             }
@@ -570,7 +570,7 @@ export async function lineLogin(req, res) {
             token,
             session: {
                 SessionID: sessionId,
-                IdleTimeoutMinutes: 15
+                IdleTimeoutMinutes: 30
             },
             user: {
                 UserID: user.UserID,
@@ -939,11 +939,14 @@ export async function getSession(req, res) {
 }
 
 // ==========================================
-// ต่ออายุ Session อีก 15 นาที
+// ต่ออายุ Session อีก 30 นาที
 // POST /api/auth/session/extend
 // ต่อได้เฉพาะ Session ที่ยังไม่หมดอายุ
 // ==========================================
+
 export async function extendSession(req, res) {
+    let connection;
+
     try {
         const sessionId = req.user?.SessionID;
         const userId = req.user?.UserID;
@@ -955,14 +958,41 @@ export async function extendSession(req, res) {
             });
         }
 
-        const [result] = await pool.execute(
+        connection = await pool.getConnection();
+
+        await connection.beginTransaction();
+
+        // ล็อก Session ปัจจุบัน ป้องกันการต่ออายุพร้อมกัน
+        const [sessions] = await connection.execute(
+            `SELECT SessionID
+             FROM user_sessions
+             WHERE SessionID = ?
+               AND UserID = ?
+               AND RevokedAt IS NULL
+               AND ExpiresAt > CURRENT_TIMESTAMP
+             LIMIT 1
+             FOR UPDATE`,
+            [sessionId, userId]
+        );
+
+        if (sessions.length === 0) {
+            await connection.rollback();
+
+            return res.status(401).json({
+                message: "Session หมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่",
+                code: "SESSION_EXPIRED"
+            });
+        }
+
+        // ต่ออายุ Session อีก 30 นาที
+        const [result] = await connection.execute(
             `UPDATE user_sessions
              SET
-                LastActivityAt = CURRENT_TIMESTAMP,
-                ExpiresAt = DATE_ADD(
-                    CURRENT_TIMESTAMP,
-                    INTERVAL 15 MINUTE
-                )
+                 LastActivityAt = CURRENT_TIMESTAMP,
+                 ExpiresAt = DATE_ADD(
+                     CURRENT_TIMESTAMP,
+                     INTERVAL 30 MINUTE
+                 )
              WHERE SessionID = ?
                AND UserID = ?
                AND RevokedAt IS NULL
@@ -971,13 +1001,16 @@ export async function extendSession(req, res) {
         );
 
         if (result.affectedRows !== 1) {
+            await connection.rollback();
+
             return res.status(401).json({
                 message: "Session หมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่",
                 code: "SESSION_EXPIRED"
             });
         }
 
-        const [sessions] = await pool.execute(
+        // อ่านเวลาคงเหลือหลังต่ออายุ
+        const [updatedSessions] = await connection.execute(
             `SELECT
                 SessionID,
                 LastActivityAt,
@@ -998,27 +1031,48 @@ export async function extendSession(req, res) {
             [sessionId, userId]
         );
 
-        if (sessions.length === 0) {
+        if (updatedSessions.length === 0) {
+            await connection.rollback();
+
             return res.status(401).json({
                 message: "ไม่พบ Session กรุณาเข้าสู่ระบบใหม่",
                 code: "SESSION_INVALID"
             });
         }
 
+        await connection.commit();
+
         return res.json({
             message: "ต่ออายุ Session สำเร็จ",
             active: true,
-            session: sessions[0]
+            session: updatedSessions[0]
         });
 
     } catch (error) {
+        if (connection) {
+            try {
+                await connection.rollback();
+            } catch (rollbackError) {
+                console.error(
+                    "Extend session rollback error:",
+                    rollbackError
+                );
+            }
+        }
+
         console.error("Extend session error:", error);
 
         return res.status(500).json({
             message: "ไม่สามารถต่ออายุ Session ได้"
         });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 }
+
 
 // ==========================================
 // Logout เฉพาะอุปกรณ์ปัจจุบัน

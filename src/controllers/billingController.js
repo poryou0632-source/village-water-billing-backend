@@ -1,4 +1,3 @@
-// src/controllers/billingController.js
 
 import {
     generateBills,
@@ -42,6 +41,25 @@ export async function generateBilling(req, res) {
 }
 
 // =====================================
+// ตรวจสอบสิทธิ์ลูกบ้าน
+// =====================================
+
+function getResidentCustomerId(req) {
+    const customerId = req.user?.CustomerID;
+
+    if (
+        req.user?.Role !== "Resident" ||
+        customerId === null ||
+        customerId === undefined ||
+        !/^\d+$/.test(String(customerId))
+    ) {
+        return null;
+    }
+
+    return customerId;
+}
+
+// =====================================
 // GET /api/billing/:billId
 // ดูรายละเอียดบิลสำหรับลูกบ้านที่ Login
 // =====================================
@@ -49,9 +67,7 @@ export async function generateBilling(req, res) {
 export async function getBillingDetail(req, res) {
     try {
         const { billId } = req.params;
-        const customerId = req.user?.CustomerID;
 
-        // ตรวจสอบ BillID
         if (!/^\d+$/.test(String(billId))) {
             return res.status(400).json({
                 success: false,
@@ -59,19 +75,15 @@ export async function getBillingDetail(req, res) {
             });
         }
 
-        // เฉพาะบัญชีลูกบ้านที่มี CustomerID
-        if (
-            req.user?.Role !== "Resident" ||
-            customerId === null ||
-            customerId === undefined
-        ) {
+        const customerId = getResidentCustomerId(req);
+
+        if (customerId === null) {
             return res.status(403).json({
                 success: false,
                 message: "ไม่มีสิทธิ์เข้าถึงบิลนี้"
             });
         }
 
-        // ค้นหาบิลพร้อมตรวจสอบ CustomerID
         const bill = await getBillDetail(
             billId,
             customerId
@@ -101,15 +113,15 @@ export async function getBillingDetail(req, res) {
 
 // =====================================
 // GET /api/billing/public/:token
-// เปิดรายละเอียดบิลผ่าน QR Code
-// ไม่ต้อง Login
+// ดูบิลผ่าน QR Code
+// ต้อง Login และเป็นเจ้าของบิลเท่านั้น
 // =====================================
 
 export async function getPublicBillingDetail(req, res) {
     try {
         const { token } = req.params;
 
-        // ตรวจสอบรูปแบบ PublicToken
+        // 1. ตรวจสอบรูปแบบ Token
         if (
             typeof token !== "string" ||
             !/^[a-f0-9]{64}$/i.test(token)
@@ -120,13 +132,28 @@ export async function getPublicBillingDetail(req, res) {
             });
         }
 
-        // ค้นหาบิลจาก PublicToken
-        const bill = await getPublicBillDetail(token);
+        // 2. ตรวจสอบบัญชีลูกบ้านที่ Login
+        const customerId = getResidentCustomerId(req);
 
+        if (customerId === null) {
+            return res.status(403).json({
+                success: false,
+                message: "บัญชีนี้ไม่มีสิทธิ์เข้าถึงใบแจ้งค่าน้ำ"
+            });
+        }
+
+        // 3. ค้นหาบิลโดยตรวจสอบ Token และ CustomerID
+        const bill = await getPublicBillDetail(
+            token,
+            customerId
+        );
+
+        // ใช้ข้อความเดียวกันทั้งกรณี Token ไม่มีอยู่
+        // และกรณีบิลเป็นของลูกบ้านคนอื่น
         if (!bill) {
             return res.status(404).json({
                 success: false,
-                message: "ไม่พบใบแจ้งหนี้ หรือ ลิงก์ไม่ถูกต้อง"
+                message: "ไม่พบใบแจ้งหนี้หรือไม่มีสิทธิ์เข้าถึงบิลนี้"
             });
         }
 
@@ -137,7 +164,7 @@ export async function getPublicBillingDetail(req, res) {
 
     } catch (err) {
         console.error(
-            "Get public billing detail error:",
+            "Get resident public billing detail error:",
             err
         );
 

@@ -1,4 +1,3 @@
-// src/routes/billingRoutes.js
 
 import { Router } from "express";
 
@@ -40,20 +39,20 @@ router.get(
 );
 
 // =====================================
-// Public Billing Detail
+// Protected Billing Detail via QR Token
 // GET /api/billing/public/:token
-// เปิดบิลผ่าน QR Code โดยไม่ต้อง Login
+// ต้อง Login และตรวจสอบเจ้าของบิล
 // =====================================
 
 router.get(
     "/public/:token",
+    requireAuth,
     getPublicBillingDetail
 );
 
 // =====================================
-// Billing Detail
+// Resident Billing Detail
 // GET /api/billing/:billId
-// ตรวจสอบ JWT, Session และเจ้าของบิล
 // =====================================
 
 router.get(

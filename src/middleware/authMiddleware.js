@@ -46,7 +46,7 @@ export async function requireAuth(req, res, next) {
             }
         );
 
-        // 5. ตรวจสอบข้อมูล UserID และ SessionID ใน Token
+        // 5. ตรวจสอบ UserID และ SessionID
         if (
             !payload ||
             typeof payload.sub !== "string" ||
@@ -61,8 +61,6 @@ export async function requireAuth(req, res, next) {
         }
 
         // 6. ตรวจสอบ Session จากฐานข้อมูล
-        // ต้องเป็น Session ของ UserID เดียวกับใน JWT
-        // ต้องไม่ถูกยกเลิก และต้องยังไม่หมดอายุ
         const [sessions] = await pool.execute(
             `SELECT
                 SessionID,
@@ -91,7 +89,7 @@ export async function requireAuth(req, res, next) {
 
         const session = sessions[0];
 
-        // 7. ตรวจสอบบัญชีผู้ใช้จากฐานข้อมูล
+        // 7. ตรวจสอบบัญชีผู้ใช้
         const [users] = await pool.execute(
             `SELECT
                 UserID,
@@ -122,7 +120,7 @@ export async function requireAuth(req, res, next) {
             });
         }
 
-        // 9. เก็บข้อมูลผู้ใช้และ Session ไว้ใน Request
+        // 9. เก็บข้อมูล User และ Session ใน Request
         req.user = {
             UserID: user.UserID,
             CustomerID: user.CustomerID,
@@ -137,7 +135,6 @@ export async function requireAuth(req, res, next) {
             ExpiresAt: session.ExpiresAt
         };
 
-        // 10. ผ่านการตรวจสอบแล้ว
         return next();
 
     } catch (error) {
@@ -153,7 +150,6 @@ export async function requireAuth(req, res, next) {
             });
         }
 
-        // ข้อผิดพลาดจากฐานข้อมูลหรือระบบอื่น
         console.error("Authentication error:", error);
 
         return res.status(500).json({
@@ -164,18 +160,19 @@ export async function requireAuth(req, res, next) {
 
 // ==========================================
 // อนุญาตเฉพาะ Admin
-// ต้องใช้ requireAuth ก่อนเสมอ
 // ==========================================
 export function requireAdmin(req, res, next) {
     if (!req.user) {
         return res.status(401).json({
-            message: "กรุณาเข้าสู่ระบบก่อนใช้งาน"
+            message: "กรุณาเข้าสู่ระบบก่อนใช้งาน",
+            code: "AUTH_REQUIRED"
         });
     }
 
     if (req.user.Role !== "Admin") {
         return res.status(403).json({
-            message: "คุณไม่มีสิทธิ์ดำเนินการนี้ เฉพาะผู้ดูแลระบบเท่านั้น"
+            message: "คุณไม่มีสิทธิ์ดำเนินการนี้ เฉพาะผู้ดูแลระบบเท่านั้น",
+            code: "INSUFFICIENT_PERMISSIONS"
         });
     }
 
@@ -190,13 +187,15 @@ export function requireRole(...allowedRoles) {
     return function (req, res, next) {
         if (!req.user) {
             return res.status(401).json({
-                message: "กรุณาเข้าสู่ระบบก่อนใช้งาน"
+                message: "กรุณาเข้าสู่ระบบก่อนใช้งาน",
+                code: "AUTH_REQUIRED"
             });
         }
 
         if (!allowedRoles.includes(req.user.Role)) {
             return res.status(403).json({
-                message: "คุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้"
+                message: "คุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้",
+                code: "INSUFFICIENT_PERMISSIONS"
             });
         }
 

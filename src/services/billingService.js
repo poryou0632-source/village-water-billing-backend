@@ -848,7 +848,8 @@ export async function exportBillingPDF(month, res) {
 
             const billUrl = new URL(baseUrl.toString());
 
-            // หน้า Public Bill ไม่ต้อง Login
+            // หน้า Public Bill ต้อง Login ก่อน
+            // Backend จะตรวจสอบ CustomerID ก่อนส่งรายละเอียดบิล
             billUrl.searchParams.set(
                 "page",
                 "public-bill"
@@ -1023,8 +1024,7 @@ export async function getBillDetail(billId, customerId) {
 // ดูรายละเอียดบิลผ่าน PublicToken
 // ไม่ต้อง Login
 // =====================================
-
-export async function getPublicBillDetail(token) {
+export async function getPublicBillDetail(token, customerId) {
     const [rows] = await pool.query(
         `
         SELECT
@@ -1060,9 +1060,11 @@ export async function getPublicBillDetail(token) {
             ON b.ReadingID = mr.ReadingID
 
         WHERE b.PublicToken = ?
+          AND b.CustomerID = ?
+
         LIMIT 1
         `,
-        [token]
+        [token, customerId]
     );
 
     if (rows.length === 0) {
