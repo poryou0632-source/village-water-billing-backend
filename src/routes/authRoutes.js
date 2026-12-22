@@ -147,5 +147,4 @@ router.patch(
     requireAdmin,
     reviewRegistrationRequest
 );
-
 export default router;
