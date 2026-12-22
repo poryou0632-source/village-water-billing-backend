@@ -68,6 +68,102 @@ async function verifyLineIdToken(idToken) {
     };
 }
 
+
+ // ==========================================
+// แจ้งเตือน Admin ทุกคนผ่าน LINE OA
+// ==========================================
+
+async function notifyAdminsNewRegistration(registration) {
+    const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+
+    if (!accessToken) {
+        console.error(
+            "[LINE NOTIFICATION] LINE_CHANNEL_ACCESS_TOKEN is not configured"
+        );
+        return;
+    }
+
+    try {
+        // ค้นหา Admin ทุกคนที่ Active และเชื่อม LINE แล้ว
+        const [admins] = await pool.execute(
+            `SELECT UserID, Username, LineUserID
+             FROM users
+             WHERE Role = 'Admin'
+               AND Status = 'Active'
+               AND LineUserID IS NOT NULL
+               AND LineUserID <> ''`
+        );
+
+        if (admins.length === 0) {
+            console.log(
+                "[LINE NOTIFICATION] No linked Admin accounts found"
+            );
+            return;
+        }
+
+        const message = {
+            type: "text",
+            text:
+                "🔔 มีคำขอสมัครสมาชิกใหม่\n\n" +
+                `รหัสคำขอ: ${registration.RequestID}\n` +
+                `รหัสผู้ใช้น้ำ: ${registration.CustomerCode}\n` +
+                `บ้านเลขที่: ${registration.HouseNo || "-"}\n` +
+                `ชื่อผู้ใช้: ${registration.Username}\n` +
+                "สถานะ: รอการอนุมัติ\n\n" +
+                "กรุณาเข้าสู่ระบบเว็บไซต์เพื่อตรวจสอบคำขอ"
+        };
+
+        // ส่งข้อความให้ Admin ทุกคน
+        const results = await Promise.allSettled(
+            admins.map(async (admin) => {
+                const response = await fetch(
+                    "https://api.line.me/v2/bot/message/push",
+                    {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            Authorization: `Bearer ${accessToken}`
+                        },
+                        body: JSON.stringify({
+                            to: admin.LineUserID,
+                            messages: [message]
+                        })
+                    }
+                );
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+
+                    throw new Error(
+                        `Admin ${admin.UserID}: ${response.status} ${errorText}`
+                    );
+                }
+
+                return admin.UserID;
+            })
+        );
+
+        results.forEach((result, index) => {
+            if (result.status === "fulfilled") {
+                console.log(
+                    `[LINE NOTIFICATION] Sent to Admin ${result.value}`
+                );
+            } else {
+                console.error(
+                    `[LINE NOTIFICATION] Failed for Admin ${admins[index].UserID}:`,
+                    result.reason
+                );
+            }
+        });
+
+    } catch (error) {
+        console.error(
+            "[LINE NOTIFICATION] Notification process error:",
+            error
+        );
+    }
+}
+
 // ==========================================
 // สมัครสมาชิกผ่าน LINE Login
 // POST /api/auth/register
@@ -271,6 +367,15 @@ export async function register(req, res) {
                 lineUserID
             ]
         );
+
+        
+        // แจ้งเตือน Admin ทุกคนหลังบันทึกคำขอสมัครสำเร็จ
+        await notifyAdminsNewRegistration({
+            RequestID: result.insertId,
+            CustomerCode: customer.CustomerCode,
+            HouseNo: houseNo,
+            Username: username
+        });
 
         return res.status(201).json({
             message: "ส่งคำขอสมัครสมาชิกแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบ",
