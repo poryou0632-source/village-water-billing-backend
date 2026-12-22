@@ -928,6 +928,7 @@ export async function getBillDetail(billId, customerId) {
         `
         SELECT
             b.BillID,
+            b.PublicToken,
 
             CONCAT(
                 'WTR',
@@ -994,9 +995,15 @@ export async function getBillDetail(billId, customerId) {
         LEFT JOIN meter_change_requests r
             ON r.NewMeterID = mr.MeterID
            AND r.Status = 'Approved'
-           AND r.ReplacementDate >= DATE_FORMAT(b.BillingMonth, '%Y-%m-01')
+           AND r.ReplacementDate >= DATE_FORMAT(
+                b.BillingMonth,
+                '%Y-%m-01'
+           )
            AND r.ReplacementDate < DATE_ADD(
-                DATE_FORMAT(b.BillingMonth, '%Y-%m-01'),
+                DATE_FORMAT(
+                    b.BillingMonth,
+                    '%Y-%m-01'
+                ),
                 INTERVAL 1 MONTH
            )
            AND r.ChangeConfirmedAt IS NOT NULL
@@ -1005,11 +1012,11 @@ export async function getBillDetail(billId, customerId) {
             ON oldMr.ReadingID = r.ReadingID
 
         WHERE b.BillID = ?
-          AND b.CustomerID = ?
+          AND (? IS NULL OR b.CustomerID = ?)
 
         LIMIT 1
         `,
-        [billId, customerId]
+        [billId, customerId, customerId]
     );
 
     if (rows.length === 0) {

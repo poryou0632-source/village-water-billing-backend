@@ -41,7 +41,7 @@ export async function generateBilling(req, res) {
 }
 
 // =====================================
-// ตรวจสอบสิทธิ์ลูกบ้าน
+// ตรวจสอบ CustomerID ของลูกบ้าน
 // =====================================
 
 function getResidentCustomerId(req) {
@@ -61,7 +61,8 @@ function getResidentCustomerId(req) {
 
 // =====================================
 // GET /api/billing/:billId
-// ดูรายละเอียดบิลสำหรับลูกบ้านที่ Login
+// Admin ดูได้ทุกบิล
+// Resident ดูได้เฉพาะบิลของตัวเอง
 // =====================================
 
 export async function getBillingDetail(req, res) {
@@ -75,19 +76,33 @@ export async function getBillingDetail(req, res) {
             });
         }
 
-        const customerId = getResidentCustomerId(req);
+        const role = req.user?.Role;
+        const customerId = req.user?.CustomerID;
 
-        if (customerId === null) {
+        let bill;
+
+        if (role === "Admin") {
+            // Admin สามารถเรียกดูบิลได้ทุกบ้าน
+            bill = await getBillDetail(billId, null);
+
+        } else if (
+            role === "Resident" &&
+            customerId !== null &&
+            customerId !== undefined &&
+            /^\d+$/.test(String(customerId))
+        ) {
+            // Resident ตรวจสอบ CustomerID ก่อนเรียกข้อมูล
+            bill = await getBillDetail(
+                billId,
+                customerId
+            );
+
+        } else {
             return res.status(403).json({
                 success: false,
                 message: "ไม่มีสิทธิ์เข้าถึงบิลนี้"
             });
         }
-
-        const bill = await getBillDetail(
-            billId,
-            customerId
-        );
 
         if (!bill) {
             return res.status(404).json({
@@ -121,7 +136,6 @@ export async function getPublicBillingDetail(req, res) {
     try {
         const { token } = req.params;
 
-        // 1. ตรวจสอบรูปแบบ Token
         if (
             typeof token !== "string" ||
             !/^[a-f0-9]{64}$/i.test(token)
@@ -132,7 +146,6 @@ export async function getPublicBillingDetail(req, res) {
             });
         }
 
-        // 2. ตรวจสอบบัญชีลูกบ้านที่ Login
         const customerId = getResidentCustomerId(req);
 
         if (customerId === null) {
@@ -142,14 +155,11 @@ export async function getPublicBillingDetail(req, res) {
             });
         }
 
-        // 3. ค้นหาบิลโดยตรวจสอบ Token และ CustomerID
         const bill = await getPublicBillDetail(
             token,
             customerId
         );
 
-        // ใช้ข้อความเดียวกันทั้งกรณี Token ไม่มีอยู่
-        // และกรณีบิลเป็นของลูกบ้านคนอื่น
         if (!bill) {
             return res.status(404).json({
                 success: false,
@@ -177,7 +187,7 @@ export async function getPublicBillingDetail(req, res) {
 
 // =====================================
 // GET /api/billing/export/pdf
-// Export ใบแจ้งหนี้ PDF
+// Export ใบแจ้งหนี้ PDF (ระบบเดิม)
 // =====================================
 
 export async function exportBilling(req, res) {
