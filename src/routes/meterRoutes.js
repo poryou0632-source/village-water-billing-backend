@@ -92,5 +92,4 @@ router.delete(
     deleteMeterReading
 );
 
-
 export default router;
