@@ -5,11 +5,12 @@ import { pool } from "../config/db.js";
 // ==========================================
 // CONSTANTS
 // ==========================================
-
 const LINK_TOKEN_EXPIRY_MINUTES = 5;
 const LINK_TOKEN_LENGTH = 10;
 
-
+// ADMIN LINE PAIRING
+const ADMIN_PAIRING_EXPIRY_MINUTES = 5;
+const ADMIN_PAIRING_TOKEN_LENGTH = 10;
 // ==========================================
 // HELPER: HASH TOKEN
 // ==========================================
@@ -21,7 +22,6 @@ function hashToken(token) {
         .digest("hex");
 }
 
-
 // ==========================================
 // HELPER: GENERATE RANDOM TOKEN
 // ==========================================
@@ -32,8 +32,13 @@ function generateLinkToken() {
         .toString("hex")
         .toUpperCase();
 }
-
-
+// Generate Admin Pairing Token
+function generateAdminPairingToken() {
+    return crypto
+        .randomBytes(5)
+        .toString("hex")
+        .toUpperCase();
+}
 // ==========================================
 // HELPER: VERIFY LINE WEBHOOK SIGNATURE
 // ==========================================
@@ -279,6 +284,24 @@ function extractLinkToken(message) {
     return match ? match[1] : null;
 }
 
+// ==========================================
+// HELPER: EXTRACT ADMIN PAIRING TOKEN
+// รองรับเฉพาะคำสั่ง PAIR XXXXXXXXXX
+// ==========================================
+
+function extractAdminPairingToken(message) {
+    if (typeof message !== "string") {
+        return null;
+    }
+
+    const normalized = message.trim().toUpperCase();
+
+    const match = normalized.match(
+        /^PAIR\s+([A-F0-9]{10})$/
+    );
+
+    return match ? match[1] : null;
+}
 
 // ==========================================
 // 1. CREATE LINE LINK TOKEN
@@ -418,6 +441,100 @@ export async function createLinkToken(req, res) {
     }
 }
 
+// Create Admin LINE Pairing Token
+export async function createAdminPairingToken(req, res) {
+    const userId = req.user?.UserID;
+
+    if (!userId) {
+        return res.status(401).json({
+            success: false,
+            message: "Unauthorized"
+        });
+    }
+
+    let connection;
+
+    try {
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+
+        const [users] = await connection.execute(
+            `SELECT UserID, Role, Status, LineUserID
+             FROM users
+             WHERE UserID = ?
+             FOR UPDATE`,
+            [userId]
+        );
+
+        if (
+            users.length === 0 ||
+            users[0].Role !== "Admin" ||
+            users[0].Status !== "Active"
+        ) {
+            await connection.rollback();
+
+            return res.status(403).json({
+                success: false,
+                message: "Admin account is not active or not authorized"
+            });
+        }
+
+        if (users[0].LineUserID) {
+            await connection.rollback();
+
+            return res.status(409).json({
+                success: false,
+                message: "This Admin account is already linked to LINE"
+            });
+        }
+
+        const token = generateAdminPairingToken();
+        const tokenHash = hashToken(token);
+
+        // Invalidate previous unused pairing tokens
+        await connection.execute(
+            `UPDATE admin_line_pairing_tokens
+             SET UsedAt = CURRENT_TIMESTAMP
+             WHERE UserID = ?
+               AND UsedAt IS NULL`,
+            [userId]
+        );
+
+        await connection.execute(
+            `INSERT INTO admin_line_pairing_tokens
+                (UserID, TokenHash, ExpiresAt)
+             VALUES (?, ?, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? MINUTE))`,
+            [userId, tokenHash, ADMIN_PAIRING_EXPIRY_MINUTES]
+        );
+
+        await connection.commit();
+
+        return res.status(201).json({
+            success: true,
+            message: "Admin LINE pairing token created",
+            pairingCode: token,
+            lineCommand: `PAIR ${token}`,
+            expiresInSeconds: ADMIN_PAIRING_EXPIRY_MINUTES * 60
+        });
+
+    } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
+
+        console.error("Create Admin Pairing Token Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to create Admin LINE pairing token"
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+}
 
 // ==========================================
 // 2. GET LINE LINK STATUS
@@ -671,8 +788,20 @@ export async function handleLineWebhook(req, res) {
                     );
                     continue;
                 }
+                
+                // ตรวจสอบ Admin Pairing ก่อน
+                const adminToken = extractAdminPairingToken(messageText);
 
-               
+                if (adminToken) {
+                    await processAdminPairingToken(
+                        adminToken,
+                        lineUserId,
+                        event.replyToken
+                    );
+
+                    continue;
+                }
+                // ตรวจสอบ Resident Link Token
                 const token = extractLinkToken(messageText);
 
                 if (!token) {
@@ -892,6 +1021,153 @@ async function processLineLinkToken(
 
         replyMessage =
             "เกิดข้อผิดพลาดในการเชื่อมต่อบัญชี กรุณาลองใหม่อีกครั้ง";
+
+    } finally {
+        connection.release();
+    }
+
+    await replyLineMessage(
+        replyToken,
+        replyMessage
+    );
+}
+
+
+// ==========================================
+// HELPER: PROCESS ADMIN PAIRING TOKEN
+// ใช้ Transaction และ SELECT FOR UPDATE
+// ==========================================
+
+async function processAdminPairingToken(
+    token,
+    lineUserId,
+    replyToken
+) {
+    const connection = await pool.getConnection();
+
+    let replyMessage = "";
+
+    try {
+        await connection.beginTransaction();
+
+        const tokenHash = hashToken(token);
+
+        // ค้นหาและล็อก Pairing Token
+        const [tokens] = await connection.execute(
+            `SELECT
+                PairingID,
+                UserID
+             FROM admin_line_pairing_tokens
+             WHERE TokenHash = ?
+               AND UsedAt IS NULL
+               AND ExpiresAt > CURRENT_TIMESTAMP
+             LIMIT 1
+             FOR UPDATE`,
+            [tokenHash]
+        );
+
+        if (tokens.length === 0) {
+            await connection.rollback();
+
+            replyMessage =
+                "รหัสเชื่อมต่อ Admin ไม่ถูกต้อง หมดอายุ หรือถูกใช้งานแล้ว\nกรุณาสร้าง Pairing Code ใหม่จากเว็บไซต์";
+
+        } else {
+            const pairingToken = tokens[0];
+
+            // ล็อกบัญชี Admin
+            const [users] = await connection.execute(
+                `SELECT
+                    UserID,
+                    Role,
+                    Status,
+                    LineUserID
+                 FROM users
+                 WHERE UserID = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [pairingToken.UserID]
+            );
+
+            if (
+                users.length === 0 ||
+                users[0].Role !== "Admin" ||
+                users[0].Status !== "Active"
+            ) {
+                await connection.rollback();
+
+                replyMessage =
+                    "บัญชี Admin ไม่ถูกต้องหรือไม่ได้เปิดใช้งาน กรุณาติดต่อผู้ดูแลระบบ";
+
+            } else {
+                const admin = users[0];
+
+                // ป้องกันการเปลี่ยน LINE ที่ผูกอยู่แล้ว
+                if (admin.LineUserID) {
+                    await connection.rollback();
+
+                    replyMessage =
+                        "บัญชี Admin นี้เชื่อมต่อ LINE อยู่แล้ว กรุณาติดต่อผู้ดูแลระบบ";
+
+                } else {
+                    // ตรวจสอบว่า LINE User ID นี้ถูกใช้กับบัญชีอื่นหรือไม่
+                    const [existingLinks] = await connection.execute(
+                        `SELECT UserID
+                         FROM users
+                         WHERE LineUserID = ?
+                         LIMIT 1`,
+                        [lineUserId]
+                    );
+
+                    if (existingLinks.length > 0) {
+                        await connection.rollback();
+
+                        replyMessage =
+                            "LINE บัญชีนี้เชื่อมต่อกับบัญชีอื่นอยู่แล้ว";
+
+                    } else {
+                        // ผูก LINE User ID เข้ากับ Admin
+                        await connection.execute(
+                            `UPDATE users
+                             SET LineUserID = ?
+                             WHERE UserID = ?
+                               AND Role = 'Admin'
+                               AND Status = 'Active'
+                               AND LineUserID IS NULL`,
+                            [
+                                lineUserId,
+                                pairingToken.UserID
+                            ]
+                        );
+
+                        // ทำเครื่องหมายว่า Token ถูกใช้งานแล้ว
+                        await connection.execute(
+                            `UPDATE admin_line_pairing_tokens
+                             SET UsedAt = CURRENT_TIMESTAMP
+                             WHERE PairingID = ?
+                               AND UsedAt IS NULL`,
+                            [pairingToken.PairingID]
+                        );
+
+                        await connection.commit();
+
+                        replyMessage =
+                            "🎉 เชื่อมต่อ LINE กับบัญชีผู้ดูแลระบบสำเร็จแล้ว!\n\nคุณจะได้รับการแจ้งเตือนจากระบบค่าน้ำผ่าน LINE OA";
+                    }
+                }
+            }
+        }
+
+    } catch (error) {
+        await connection.rollback();
+
+        console.error(
+            "Process Admin Pairing Token Error:",
+            error
+        );
+
+        replyMessage =
+            "เกิดข้อผิดพลาดในการเชื่อมต่อบัญชี Admin กรุณาลองใหม่อีกครั้ง";
 
     } finally {
         connection.release();
