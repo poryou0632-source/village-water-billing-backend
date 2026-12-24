@@ -252,21 +252,153 @@ async function findPreviousConfirmedReading(
     meterID,
     readingMonth
 ) {
+    // ใช้เฉพาะเดือนปฏิทินก่อนหน้าเท่านั้น ห้ามข้ามเดือนไปหาเดือนล่าสุดที่มีข้อมูล
     const [rows] = await connection.query(
         `
         SELECT CurrentReading
         FROM meter_readings
         WHERE MeterID = ?
-            AND ReadingMonth < ?
-            AND Status = 'Confirmed'
+            AND ReadingMonth = DATE_SUB(
+                DATE_FORMAT(?, '%Y-%m-01'),
+                INTERVAL 1 MONTH
+            )
+            AND Status IN ('Confirmed', 'Historical')
             AND CurrentReading IS NOT NULL
-        ORDER BY ReadingMonth DESC
         LIMIT 1
         `,
         [meterID, readingMonth]
     );
 
     return rows[0]?.CurrentReading ?? null;
+}
+
+/**
+ * ส่ง CurrentReading ของเดือนปัจจุบัน
+ * ไปเป็น PreviousReading ของเดือนถัดไป
+ *
+ * อัปเดตเฉพาะรายการ Pending ที่ยังไม่มี CurrentReading
+ * เพื่อป้องกันการเขียนทับข้อมูลที่เจ้าหน้าที่กรอกแล้ว
+ */
+async function syncNextMonthPreviousReading(
+    connection,
+    meterID,
+    readingMonth,
+    currentReading
+) {
+    // ล็อกแถวมิเตอร์เพื่อป้องกันการสร้างรายการเดือนถัดไปซ้ำจากคำขอที่เกิดพร้อมกัน
+    const [meterRows] = await connection.query(
+        `
+        SELECT MeterID
+        FROM meters
+        WHERE MeterID = ?
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [meterID]
+    );
+
+    if (!meterRows.length) {
+        throw new Error(`ไม่พบ MeterID ${meterID} สำหรับสร้างรายการเดือนถัดไป`);
+    }
+
+    // ตรวจสอบว่ามีรายการของเดือนปฏิทินถัดไปแล้วหรือไม่
+    const [nextRows] = await connection.query(
+        `
+        SELECT ReadingID, Status, CurrentReading
+        FROM meter_readings
+        WHERE MeterID = ?
+            AND ReadingMonth = DATE_ADD(
+                DATE_FORMAT(?, '%Y-%m-01'),
+                INTERVAL 1 MONTH
+            )
+        ORDER BY ReadingID
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [meterID, readingMonth]
+    );
+
+    if (nextRows.length > 0) {
+        const nextReading = nextRows[0];
+
+        // อัปเดตเฉพาะ Pending ที่ยังไม่มีเลขครั้งปัจจุบัน
+        if (
+            nextReading.Status === "Pending" &&
+            nextReading.CurrentReading === null
+        ) {
+            const [updateResult] = await connection.query(
+                `
+                UPDATE meter_readings
+                SET PreviousReading = ?
+                WHERE ReadingID = ?
+                    AND Status = 'Pending'
+                    AND CurrentReading IS NULL
+                `,
+                [currentReading, nextReading.ReadingID]
+            );
+
+            console.log("[SYNC NEXT MONTH]", {
+                meterID,
+                readingMonth,
+                currentReading,
+                action: "updated-existing-pending",
+                affectedRows: updateResult.affectedRows
+            });
+
+            return updateResult.affectedRows;
+        }
+
+        // มีรายการแล้วแต่ไม่ใช่ Pending ที่ว่างอยู่ ห้ามเขียนทับ
+        console.log("[SYNC NEXT MONTH]", {
+            meterID,
+            readingMonth,
+            currentReading,
+            action: "skipped-existing-reading",
+            nextReadingID: nextReading.ReadingID,
+            nextStatus: nextReading.Status,
+            nextCurrentReading: nextReading.CurrentReading
+        });
+
+        return 0;
+    }
+
+    // ยังไม่มีรายการเดือนถัดไป: สร้าง Pending ให้อัตโนมัติ
+    const [insertResult] = await connection.query(
+        `
+        INSERT INTO meter_readings
+            (
+                MeterID,
+                ReadingMonth,
+                PreviousReading,
+                CurrentReading,
+                UsageUnit,
+                ReadingDate,
+                ReaderID,
+                Status
+            )
+        VALUES (
+            ?,
+            DATE_ADD(DATE_FORMAT(?, '%Y-%m-01'), INTERVAL 1 MONTH),
+            ?,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            'Pending'
+        )
+        `,
+        [meterID, readingMonth, currentReading]
+    );
+
+    console.log("[SYNC NEXT MONTH]", {
+        meterID,
+        readingMonth,
+        currentReading,
+        action: "created-next-month-pending",
+        insertId: insertResult.insertId
+    });
+
+    return insertResult.affectedRows;
 }
 
 // =====================================================
@@ -654,6 +786,20 @@ export async function createMeterReading(req, res, next) {
             ]
         );
 
+        // ซิงก์เลขอ่านไปยังรายการของเดือนถัดไป
+        // เฉพาะรายการที่มีสถานะ Confirmed หรือ Historical
+        if (
+            currentReading !== null &&
+            ["Confirmed", "Historical"].includes(status)
+        ) {
+            await syncNextMonthPreviousReading(
+                connection,
+                meterID,
+                readingMonth,
+                currentReading
+            );
+        }
+
         const reading = await getReadingWithCustomer(
             connection,
             result.insertId
@@ -694,6 +840,10 @@ export async function createMeterReading(req, res, next) {
 // =====================================================
 
 export async function updateMeterReading(req, res, next) {
+    const connection = await pool.getConnection();
+
+    let transactionStarted = false;
+
     try {
         if (!isValidMeterReading(req.body.CurrentReading)) {
             return res.status(400).json({
@@ -703,24 +853,35 @@ export async function updateMeterReading(req, res, next) {
 
         const currentReading = Number(req.body.CurrentReading);
 
-        const [rows] = await pool.query(
+        await connection.beginTransaction();
+        transactionStarted = true;
+
+        // ดึงข้อมูลรายการเดิม พร้อมล็อกแถวระหว่างทำ Transaction
+        const [rows] = await connection.query(
             `
             SELECT
                 ReadingID,
+                MeterID,
+                ReadingMonth,
                 PreviousReading
             FROM meter_readings
             WHERE ReadingID = ?
+            FOR UPDATE
             `,
             [req.params.id]
         );
 
         if (!rows.length) {
+            await connection.rollback();
+            transactionStarted = false;
+
             return res.status(404).json({
                 message: `Meter Reading with ID ${req.params.id} not found.`
             });
         }
 
-        const previousReading = rows[0].PreviousReading;
+        const meterReading = rows[0];
+        const previousReading = meterReading.PreviousReading;
 
         let usageUnit = null;
         let calculation = {
@@ -730,6 +891,9 @@ export async function updateMeterReading(req, res, next) {
 
         if (previousReading !== null) {
             if (!isValidMeterReading(previousReading)) {
+                await connection.rollback();
+                transactionStarted = false;
+
                 return res.status(400).json({
                     message: "เลขมิเตอร์ครั้งก่อนในระบบไม่ถูกต้อง กรุณาตรวจสอบข้อมูล"
                 });
@@ -743,7 +907,8 @@ export async function updateMeterReading(req, res, next) {
             usageUnit = calculation.usage;
         }
 
-        await pool.query(
+        // อัปเดตเลขมิเตอร์ของเดือนที่กำลังบันทึก
+        await connection.query(
             `
             UPDATE meter_readings
             SET
@@ -761,6 +926,17 @@ export async function updateMeterReading(req, res, next) {
             ]
         );
 
+        // อัปเดต PreviousReading ของเดือนถัดไปอัตโนมัติ
+        const nextMonthUpdated = await syncNextMonthPreviousReading(
+            connection,
+            meterReading.MeterID,
+            meterReading.ReadingMonth,
+            currentReading
+        );
+
+        await connection.commit();
+        transactionStarted = false;
+
         const reading = await getReadingWithCustomer(
             pool,
             req.params.id
@@ -774,9 +950,15 @@ export async function updateMeterReading(req, res, next) {
                 usage: usageUnit,
                 isRollover: calculation.isRollover,
                 anomaly: calculation.anomaly
-            }
+            },
+            nextMonthPreviousReadingUpdated: nextMonthUpdated > 0
         });
+
     } catch (err) {
+        if (transactionStarted) {
+            await connection.rollback();
+        }
+
         if (err.message === "เลขมิเตอร์ต้องอยู่ระหว่าง 0-9,999") {
             return res.status(400).json({
                 message: err.message
@@ -784,6 +966,8 @@ export async function updateMeterReading(req, res, next) {
         }
 
         next(err);
+    } finally {
+        connection.release();
     }
 }
 

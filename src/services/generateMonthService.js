@@ -1,60 +1,79 @@
+
 import { pool } from "../config/db.js";
 
+/**
+ * Generate meter reading records for the next month.
+ *
+ * Rules:
+ * 1. Generate records for every Active meter.
+ * 2. PreviousReading uses the latest Confirmed/Historical reading
+ *    before the target month.
+ * 3. If no previous reading exists, PreviousReading is NULL.
+ * 4. New records are created with Pending status.
+ * 5. Existing records are not duplicated or overwritten.
+ */
 export async function generateNextMonth(fromMonth, toMonth) {
-  console.log("================================");
-  console.log("GENERATE MONTH SERVICE CALLED");
-  console.log("From Month:", fromMonth);
-  console.log("To Month:", toMonth);
-  console.log("================================");
+  console.log("[generateNextMonth] Start:", {
+    fromMonth,
+    toMonth,
+  });
 
-  // ตรวจสอบรูปแบบเดือนทั้งสองค่า
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth || "")) {
-    throw new Error("รูปแบบเดือนเริ่มต้นต้องเป็น YYYY-MM");
+  // Validate month format: YYYY-MM
+  const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+  if (
+    typeof fromMonth !== "string" ||
+    typeof toMonth !== "string" ||
+    !monthPattern.test(fromMonth) ||
+    !monthPattern.test(toMonth)
+  ) {
+    throw new Error("Invalid month format. Expected YYYY-MM.");
   }
 
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth || "")) {
-    throw new Error("รูปแบบเดือนเป้าหมายต้องเป็น YYYY-MM");
-  }
-
+  // Validate that target month is after source month
   if (toMonth <= fromMonth) {
-    throw new Error("เดือนเป้าหมายต้องอยู่หลังเดือนเริ่มต้น");
+    throw new Error("toMonth must be later than fromMonth.");
   }
 
   const targetDate = `${toMonth}-01`;
+
   const connection = await pool.getConnection();
 
   try {
     await connection.beginTransaction();
 
     /*
-      ใช้รายการอ่านที่ยืนยันแล้วของเดือนก่อนหน้าเป็นฐาน
-      รองรับ Confirmed (รายการตั้งต้นมิเตอร์ใหม่เดือน ต.ค.)
-      และ Historical (ข้อมูลย้อนหลังที่ถูกเก็บไว้)
-      ไม่ใช้ Verified อย่างเดียว เพราะสถานะนี้ไม่มีใน ENUM
-      ของ meter_readings schema ที่ผู้ใช้ให้ไว้
-    */
-    const [rows] = await connection.query(
+     * Select all Active meters.
+     *
+     * LEFT JOIN is important:
+     * Meters without previous readings must also be included.
+     */
+    const [meters] = await connection.query(
       `
       SELECT
         m.MeterID,
         prev.CurrentReading AS PreviousReading
+
       FROM meters m
 
-      INNER JOIN (
+      LEFT JOIN (
         SELECT
           mr.MeterID,
-          mr.CurrentReading,
-          mr.ReadingMonth
+          mr.CurrentReading
+
         FROM meter_readings mr
+
         INNER JOIN (
           SELECT
             MeterID,
             MAX(ReadingMonth) AS LastReadingMonth
+
           FROM meter_readings
-          WHERE
-            Status IN ('Confirmed', 'Historical')
+
+          WHERE Status IN ('Confirmed', 'Historical')
             AND CurrentReading IS NOT NULL
             AND ReadingMonth < STR_TO_DATE(?, '%Y-%m-%d')
+
           GROUP BY MeterID
         ) latest
           ON mr.MeterID = latest.MeterID
@@ -65,9 +84,11 @@ export async function generateNextMonth(fromMonth, toMonth) {
         ON m.MeterID = prev.MeterID
 
       WHERE m.Status = 'Active'
+
         AND NOT EXISTS (
           SELECT 1
           FROM meter_readings existing
+
           WHERE existing.MeterID = m.MeterID
             AND existing.ReadingMonth = STR_TO_DATE(?, '%Y-%m-%d')
         )
@@ -79,7 +100,13 @@ export async function generateNextMonth(fromMonth, toMonth) {
 
     let created = 0;
 
-    for (const row of rows) {
+    /*
+     * Create Pending records.
+     *
+     * PreviousReading can be NULL when no previous
+     * Confirmed/Historical reading exists.
+     */
+    for (const meter of meters) {
       await connection.query(
         `
         INSERT INTO meter_readings (
@@ -92,12 +119,21 @@ export async function generateNextMonth(fromMonth, toMonth) {
           ReaderID,
           Status
         )
-        VALUES (?, STR_TO_DATE(?, '%Y-%m-%d'), ?, NULL, NULL, NULL, NULL, 'Pending')
+        VALUES (
+          ?,
+          STR_TO_DATE(?, '%Y-%m-%d'),
+          ?,
+          NULL,
+          NULL,
+          NULL,
+          NULL,
+          'Pending'
+        )
         `,
         [
-          row.MeterID,
+          meter.MeterID,
           targetDate,
-          row.PreviousReading
+          meter.PreviousReading ?? null,
         ]
       );
 
@@ -106,18 +142,26 @@ export async function generateNextMonth(fromMonth, toMonth) {
 
     await connection.commit();
 
-    return {
+    const result = {
       success: true,
       fromMonth,
       toMonth,
       created,
-      message: `สร้างรายการจดมิเตอร์เดือน ${toMonth} จำนวน ${created} รายการ`
+      message:
+        created > 0
+          ? `Generated ${created} pending meter readings for ${toMonth}.`
+          : `No new meter readings needed for ${toMonth}.`,
     };
 
-  } catch (err) {
-    await connection.rollback();
-    throw err;
+    console.log("[generateNextMonth] Completed:", result);
 
+    return result;
+  } catch (error) {
+    await connection.rollback();
+
+    console.error("[generateNextMonth] Failed:", error);
+
+    throw error;
   } finally {
     connection.release();
   }

@@ -1,3 +1,4 @@
+
 // src/services/meterWorkspaceService.js
 
 import { pool } from "../config/db.js";
@@ -109,6 +110,7 @@ export async function getWorkspaceData(month = FIRST_LIVE_MONTH) {
         if (month === FIRST_LIVE_MONTH) {
             return {
                 ReadingID: row.ReadingID,
+                ReadingMonth: month,
                 MeterID: row.MeterID,
                 CustomerID: row.CustomerID,
                 CustomerCode: row.CustomerCode,
@@ -137,6 +139,7 @@ export async function getWorkspaceData(month = FIRST_LIVE_MONTH) {
 
         return {
             ReadingID: row.ReadingID,
+            ReadingMonth: month,
             MeterID: row.MeterID,
             CustomerID: row.CustomerID,
             CustomerCode: row.CustomerCode,
