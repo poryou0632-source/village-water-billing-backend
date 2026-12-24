@@ -20,10 +20,9 @@ export async function getBillingWorkspaceData(
         // =====================================
         // Query Billing Workspace
         // =====================================
-
+        
         let query = `
             SELECT
-
                 b.BillID,
                 b.CustomerID,
                 b.ReadingID,
@@ -47,14 +46,33 @@ export async function getBillingWorkspaceData(
                 p.PaymentID,
                 p.PaymentMethod,
                 p.PaymentDate,
-                p.Status AS PaymentStatus
+                p.PaymentStatus
 
             FROM bills b
 
             INNER JOIN customers c
                 ON c.CustomerID = b.CustomerID
 
-            LEFT JOIN payments p
+            LEFT JOIN (
+                SELECT
+                    ranked.PaymentID,
+                    ranked.BillID,
+                    ranked.PaymentMethod,
+                    ranked.PaymentDate,
+                    ranked.Status AS PaymentStatus
+                FROM (
+                    SELECT
+                        p1.*,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY p1.BillID
+                            ORDER BY
+                                p1.PaymentDate DESC,
+                                p1.PaymentID DESC
+                        ) AS rn
+                    FROM payments p1
+                ) ranked
+                WHERE ranked.rn = 1
+            ) p
                 ON p.BillID = b.BillID
 
             WHERE 1 = 1
