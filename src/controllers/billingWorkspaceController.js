@@ -1,4 +1,3 @@
-// src/controllers/billingWorkspaceController.js
 
 import { pool } from "../config/db.js";
 
@@ -7,21 +6,16 @@ import { pool } from "../config/db.js";
 // GET /api/billing
 // =====================================
 
-export async function getBillingWorkspaceData(
-    req,
-    res
-) {
-
+export async function getBillingWorkspaceData(req, res) {
     try {
-
-        const month =
-            req.query.month || null;
+        const month = req.query.month || null;
 
         // =====================================
         // Query Billing Workspace
+        // คำนวณสถานะจาก DueDate
         // =====================================
-        
-        let query = `
+
+        const query = `
             SELECT
                 b.BillID,
                 b.CustomerID,
@@ -33,7 +27,23 @@ export async function getBillingWorkspaceData(
 
                 b.IssueDate,
                 b.DueDate,
-                b.Status AS BillStatus,
+
+                CASE
+                    WHEN b.Status = 'Paid'
+                        THEN 'Paid'
+
+                    WHEN b.Status = 'PendingVerification'
+                        THEN 'PendingVerification'
+
+                    WHEN b.Status = 'Unpaid'
+                         AND DATE(b.DueDate) < CURDATE()
+                        THEN 'Overdue'
+
+                    WHEN b.Status = 'Unpaid'
+                        THEN 'Unpaid'
+
+                    ELSE b.Status
+                END AS EffectiveStatus,
 
                 b.CreatedAt,
                 b.UpdatedAt,
@@ -76,107 +86,72 @@ export async function getBillingWorkspaceData(
                 ON p.BillID = b.BillID
 
             WHERE 1 = 1
-        `;
+            ${month ? "AND DATE_FORMAT(b.BillingMonth, '%Y-%m') = ?" : ""}
 
-        const params = [];
-
-        // =====================================
-        // Filter Billing Month
-        // =====================================
-
-        if (month) {
-
-            query += `
-                AND DATE_FORMAT(
-                    b.BillingMonth,
-                    '%Y-%m'
-                ) = ?
-            `;
-
-            params.push(month);
-
-        }
-
-        query += `
             ORDER BY
                 b.BillingMonth DESC,
                 c.CustomerCode ASC
         `;
 
+        const params = month ? [month] : [];
+
         // =====================================
-        // Execute
+        // Execute Billing Query
         // =====================================
 
-        const [rows] =
-            await pool.query(
-                query,
-                params
-            );
+        const [rows] = await pool.query(
+            query,
+            params
+        );
 
         // =====================================
         // Available Billing Months
         // =====================================
 
-        const [monthRows] =
-            await pool.query(`
+        const [monthRows] = await pool.query(`
+            SELECT DISTINCT
+                DATE_FORMAT(
+                    BillingMonth,
+                    '%Y-%m'
+                ) AS Month
 
-                SELECT DISTINCT
-                    DATE_FORMAT(
-                        BillingMonth,
-                        '%Y-%m'
-                    ) AS Month
+            FROM bills
 
-                FROM bills
+            WHERE BillingMonth IS NOT NULL
 
-                WHERE BillingMonth IS NOT NULL
-
-                ORDER BY Month DESC
-
-            `);
+            ORDER BY Month DESC
+        `);
 
         // =====================================
         // Summary
+        // ใช้ EffectiveStatus ที่คำนวณจาก DueDate
         // =====================================
 
         const summary = {
+            totalBills: rows.length,
 
-            totalBills:
-                rows.length,
+            totalAmount: rows.reduce(
+                (sum, row) =>
+                    sum + Number(row.Amount || 0),
+                0
+            ),
 
-            totalAmount:
-                rows.reduce(
-                    (sum, row) =>
-                        sum + Number(
-                            row.Amount || 0
-                        ),
-                    0
-                ),
+            paidBills: rows.filter(
+                row => row.EffectiveStatus === "Paid"
+            ).length,
 
-            paidBills:
-                rows.filter(
-                    row =>
-                        row.BillStatus === "Paid"
-                ).length,
+            unpaidBills: rows.filter(
+                row => row.EffectiveStatus === "Unpaid"
+            ).length,
 
-            unpaidBills:
-                rows.filter(
-                    row =>
-                        row.BillStatus === "Unpaid"
-                ).length,
+            pendingVerification: rows.filter(
+                row =>
+                    row.EffectiveStatus === "PendingVerification"
+            ).length,
 
-            pendingVerification:
-                rows.filter(
-                    row =>
-                        row.BillStatus ===
-                        "PendingVerification"
-                ).length,
-
-            overdueBills:
-                rows.filter(
-                    row =>
-                        row.BillStatus === "Overdue"
-                ).length
-
+            overdueBills: rows.filter(
+                row => row.EffectiveStatus === "Overdue"
+            ).length
         };
 
         // =====================================
@@ -184,121 +159,87 @@ export async function getBillingWorkspaceData(
         // =====================================
 
         return res.json({
-
             success: true,
 
-            currentMonth:
-                month,
+            currentMonth: month,
 
-            months:
-                monthRows.map(
-                    row => row.Month
-                ),
+            months: monthRows.map(
+                row => row.Month
+            ),
 
             summary,
 
-            data:
-                rows.map(row => ({
+            data: rows.map(row => ({
+                BillID: row.BillID,
 
-                    BillID:
-                        row.BillID,
+                CustomerID: row.CustomerID,
 
-                    CustomerID:
-                        row.CustomerID,
+                CustomerCode: row.CustomerCode,
 
-                    CustomerCode:
-                        row.CustomerCode,
+                CustomerName: row.CustomerName,
 
-                    CustomerName:
-                        row.CustomerName,
+                HouseNo: row.HouseNo ?? "-",
 
-                    HouseNo:
-                        row.HouseNo ?? "-",
+                Phone: row.Phone ?? null,
 
-                    Phone:
-                        row.Phone ?? null,
+                ReadingID: row.ReadingID,
 
-                    ReadingID:
-                        row.ReadingID,
+                BillingMonth: row.BillingMonth,
 
-                    BillingMonth:
-                        row.BillingMonth,
+                UsageUnit:
+                    row.UsageUnit === null
+                        ? null
+                        : Number(row.UsageUnit),
 
-                    UsageUnit:
-                        row.UsageUnit === null
-                            ? null
-                            : Number(
-                                row.UsageUnit
-                            ),
+                Amount:
+                    row.Amount === null
+                        ? null
+                        : Number(row.Amount),
 
-                    Amount:
-    row.Amount === null
-        ? null
-        : Number(row.Amount),
+                // ค่าน้ำหน่วยละ 6 บาท
+                WaterCharge:
+                    row.Amount === null
+                        ? null
+                        : Number(row.Amount),
 
-// ค่าน้ำหน่วยละ 6 บาท ไม่มีค่าบริการเพิ่มเติม
-WaterCharge:
-    row.Amount === null
-        ? null
-        : Number(row.Amount),
+                TotalAmount:
+                    row.Amount === null
+                        ? null
+                        : Number(row.Amount),
 
-ge: 0,
+                IssueDate: row.IssueDate,
 
-TotalAmount:
-    row.Amount === null
-        ? null
-        : Number(row.Amount),
+                DueDate: row.DueDate,
 
-                    IssueDate:
-                        row.IssueDate,
+                // สถานะที่คำนวณจากวันครบกำหนด
+                Status: row.EffectiveStatus,
 
-                    DueDate:
-                        row.DueDate,
+                PaymentID: row.PaymentID,
 
-                    Status:
-                        row.BillStatus,
+                PaymentMethod: row.PaymentMethod,
 
-                    PaymentID:
-                        row.PaymentID,
+                PaymentDate: row.PaymentDate,
 
-                    PaymentMethod:
-                        row.PaymentMethod,
+                PaymentStatus: row.PaymentStatus,
 
-                    PaymentDate:
-                        row.PaymentDate,
+                CreatedAt: row.CreatedAt,
 
-                    PaymentStatus:
-                        row.PaymentStatus,
-
-                    CreatedAt:
-                        row.CreatedAt,
-
-                    UpdatedAt:
-                        row.UpdatedAt
-
-                }))
-
+                UpdatedAt: row.UpdatedAt
+            }))
         });
 
-    }
-
-    catch (err) {
-
+    } catch (err) {
         console.error(
             "getBillingWorkspaceData error:",
             err
         );
 
         return res.status(500).json({
-
             success: false,
 
             message:
                 err.message ||
                 "ไม่สามารถโหลดข้อมูล Billing Workspace ได้"
-
         });
-
     }
-
 }
