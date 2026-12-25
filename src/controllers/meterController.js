@@ -1,6 +1,7 @@
 
 import { pool } from "../config/db.js";
 
+import { generateBills } from "../services/billingService.js";
 // =====================================================
 // CONFIGURATION
 // =====================================================
@@ -808,6 +809,33 @@ export async function createMeterReading(req, res, next) {
         await connection.commit();
         transactionStarted = false;
 
+        // สร้างบิลอัตโนมัติเมื่อบันทึกมิเตอร์เป็น Confirmed เท่านั้น
+        let billingResult = null;
+
+        if (status === "Confirmed") {
+            try {
+                const month = readingMonth.slice(0, 7);
+                billingResult = await generateBills(month);
+
+                console.log("[AUTO BILLING] สร้างบิลหลังบันทึกมิเตอร์สำเร็จ", {
+                    month,
+                    readingID: result.insertId,
+                    billingResult
+                });
+            } catch (billingError) {
+                console.error("[AUTO BILLING ERROR]", {
+                    readingID: result.insertId,
+                    month: readingMonth.slice(0, 7),
+                    message: billingError.message
+                });
+
+                billingResult = {
+                    success: false,
+                    message: billingError.message
+                };
+            }
+        }
+
         res.status(201).json({
             success: true,
             data: reading,
@@ -815,7 +843,8 @@ export async function createMeterReading(req, res, next) {
                 usage: usageUnit,
                 isRollover: calculation.isRollover,
                 anomaly: calculation.anomaly
-            }
+            },
+            billing: billingResult
         });
     } catch (err) {
         if (transactionStarted) {
@@ -863,6 +892,7 @@ export async function updateMeterReading(req, res, next) {
                 ReadingID,
                 MeterID,
                 ReadingMonth,
+                DATE_FORMAT(ReadingMonth, '%Y-%m') AS BillingMonth,
                 PreviousReading
             FROM meter_readings
             WHERE ReadingID = ?
@@ -937,6 +967,31 @@ export async function updateMeterReading(req, res, next) {
         await connection.commit();
         transactionStarted = false;
 
+        // สร้างบิลอัตโนมัติหลังเปลี่ยนสถานะเป็น Confirmed
+        let billingResult = null;
+
+        try {
+            const month = meterReading.BillingMonth;
+            billingResult = await generateBills(month);
+
+            console.log("[AUTO BILLING] สร้างบิลหลังยืนยันมิเตอร์สำเร็จ", {
+                month,
+                readingID: meterReading.ReadingID,
+                billingResult
+            });
+        } catch (billingError) {
+            console.error("[AUTO BILLING ERROR]", {
+                readingID: meterReading.ReadingID,
+                month: meterReading.BillingMonth,
+                message: billingError.message
+            });
+
+            billingResult = {
+                success: false,
+                message: billingError.message
+            };
+        }
+
         const reading = await getReadingWithCustomer(
             pool,
             req.params.id
@@ -951,7 +1006,8 @@ export async function updateMeterReading(req, res, next) {
                 isRollover: calculation.isRollover,
                 anomaly: calculation.anomaly
             },
-            nextMonthPreviousReadingUpdated: nextMonthUpdated > 0
+            nextMonthPreviousReadingUpdated: nextMonthUpdated > 0,
+            billing: billingResult
         });
 
     } catch (err) {

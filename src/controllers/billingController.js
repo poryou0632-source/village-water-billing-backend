@@ -125,10 +125,9 @@ export async function getBillingDetail(req, res) {
         });
     }
 }
-
 // =====================================
 // GET /api/billing/public/:token
-// ดูบิลผ่าน QR Code
+// ดูรายละเอียดบิลผ่าน QR Code
 // ต้อง Login และเป็นเจ้าของบิลเท่านั้น
 // =====================================
 
@@ -136,6 +135,7 @@ export async function getPublicBillingDetail(req, res) {
     try {
         const { token } = req.params;
 
+        // 1. ตรวจสอบรูปแบบ PublicToken
         if (
             typeof token !== "string" ||
             !/^[a-f0-9]{64}$/i.test(token)
@@ -146,15 +146,17 @@ export async function getPublicBillingDetail(req, res) {
             });
         }
 
+        // 2. ตรวจสอบว่าเป็นลูกบ้านที่ Login อยู่
         const customerId = getResidentCustomerId(req);
 
-        if (customerId === null) {
+        if (!customerId) {
             return res.status(403).json({
                 success: false,
-                message: "บัญชีนี้ไม่มีสิทธิ์เข้าถึงใบแจ้งค่าน้ำ"
+                message: "ไม่มีสิทธิ์เข้าถึงใบแจ้งหนี้นี้"
             });
         }
 
+        // 3. ค้นหาบิลและตรวจสอบเจ้าของบิล
         const bill = await getPublicBillDetail(
             token,
             customerId
@@ -163,7 +165,7 @@ export async function getPublicBillingDetail(req, res) {
         if (!bill) {
             return res.status(404).json({
                 success: false,
-                message: "ไม่พบใบแจ้งหนี้หรือไม่มีสิทธิ์เข้าถึงบิลนี้"
+                message: "ไม่พบใบแจ้งหนี้หรือไม่มีสิทธิ์เข้าถึง"
             });
         }
 
@@ -174,7 +176,7 @@ export async function getPublicBillingDetail(req, res) {
 
     } catch (err) {
         console.error(
-            "Get resident public billing detail error:",
+            "Get public billing detail error:",
             err
         );
 
