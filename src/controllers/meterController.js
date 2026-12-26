@@ -814,18 +814,18 @@ export async function createMeterReading(req, res, next) {
 
         if (status === "Confirmed") {
             try {
-                const month = readingMonth.slice(0, 7);
-                billingResult = await generateBills(month);
+                const readingMonthKey = readingMonth.slice(0, 7);
+                billingResult = await generateBills(readingMonthKey);
 
                 console.log("[AUTO BILLING] สร้างบิลหลังบันทึกมิเตอร์สำเร็จ", {
-                    month,
+                    readingMonth: readingMonthKey,
                     readingID: result.insertId,
                     billingResult
                 });
             } catch (billingError) {
                 console.error("[AUTO BILLING ERROR]", {
                     readingID: result.insertId,
-                    month: readingMonth.slice(0, 7),
+                    readingMonth: readingMonth.slice(0, 7),
                     message: billingError.message
                 });
 
@@ -892,7 +892,7 @@ export async function updateMeterReading(req, res, next) {
                 ReadingID,
                 MeterID,
                 ReadingMonth,
-                DATE_FORMAT(ReadingMonth, '%Y-%m') AS BillingMonth,
+                DATE_FORMAT(ReadingMonth, '%Y-%m') AS ReadingMonthKey,
                 PreviousReading
             FROM meter_readings
             WHERE ReadingID = ?
@@ -971,18 +971,18 @@ export async function updateMeterReading(req, res, next) {
         let billingResult = null;
 
         try {
-            const month = meterReading.BillingMonth;
-            billingResult = await generateBills(month);
+            const readingMonthKey = meterReading.ReadingMonthKey;
+            billingResult = await generateBills(readingMonthKey);
 
             console.log("[AUTO BILLING] สร้างบิลหลังยืนยันมิเตอร์สำเร็จ", {
-                month,
+                readingMonth: readingMonthKey,
                 readingID: meterReading.ReadingID,
                 billingResult
             });
         } catch (billingError) {
             console.error("[AUTO BILLING ERROR]", {
                 readingID: meterReading.ReadingID,
-                month: meterReading.BillingMonth,
+                readingMonth: meterReading.ReadingMonthKey,
                 message: billingError.message
             });
 

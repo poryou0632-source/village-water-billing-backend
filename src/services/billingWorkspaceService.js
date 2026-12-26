@@ -1,3 +1,4 @@
+
 // src/services/billingWorkspaceService.js
 
 import { pool } from "../config/db.js";
@@ -5,88 +6,76 @@ import { pool } from "../config/db.js";
 export async function getBillingWorkspace(month) {
 
     // =====================================
-    // Load Bills
+    // Load Bills by BillingMonth
     // =====================================
 
-    const [rows] =
-        await pool.query(
+    const monthStart = `${month}-01`;
 
-            `
-            SELECT
+    const [rows] = await pool.query(
+        `
+        SELECT
+            b.BillID,
+            b.CustomerID,
 
-                b.BillID,
-                b.CustomerID,
+            c.CustomerCode,
+            c.CustomerName,
+            c.HouseNo,
 
-                c.CustomerCode,
-                c.CustomerName,
-                c.HouseNo,
+            DATE_FORMAT(
+                b.BillingMonth,
+                '%Y-%m-%d'
+            ) AS BillMonth,
 
-                b.BillMonth,
-                b.UsageUnit,
-                b.WaterCharge,
-                b.TotalAmount,
-                b.DueDate,
-                b.Status
+            b.UsageUnit,
 
-            FROM bills b
+            b.Amount AS WaterCharge,
+            b.Amount AS TotalAmount,
 
-            INNER JOIN customers c
+            b.DueDate,
+            b.Status
 
-                ON b.CustomerID = c.CustomerID
+        FROM bills b
 
-            WHERE DATE_FORMAT(
-                b.BillMonth,
+        INNER JOIN customers c
+            ON b.CustomerID = c.CustomerID
+
+        WHERE b.BillingMonth >= ?
+          AND b.BillingMonth < DATE_ADD(
+              ?,
+              INTERVAL 1 MONTH
+          )
+
+        ORDER BY c.CustomerCode
+        `,
+        [monthStart, monthStart]
+    );
+
+    // =====================================
+    // Available Billing Months
+    // =====================================
+
+    const [monthRows] = await pool.query(
+        `
+        SELECT
+            DATE_FORMAT(
+                BillingMonth,
                 '%Y-%m'
-            ) = ?
+            ) AS Month
 
-            ORDER BY
-                c.CustomerCode
-            `,
+        FROM bills
 
-            [month]
+        GROUP BY
+            DATE_FORMAT(
+                BillingMonth,
+                '%Y-%m'
+            )
 
-        );
-
-    // =====================================
-    // Available Months
-    // =====================================
-
-    const [monthRows] =
-        await pool.query(
-
-            `
-            SELECT
-
-                DATE_FORMAT(
-                    BillMonth,
-                    '%Y-%m'
-                ) AS Month
-
-            FROM bills
-
-            GROUP BY
-
-                DATE_FORMAT(
-                    BillMonth,
-                    '%Y-%m'
-                )
-
-            ORDER BY Month DESC
-            `
-        );
+        ORDER BY Month DESC
+        `
+    );
 
     return {
-
-        months:
-
-            monthRows.map(
-
-                r => r.Month
-
-            ),
-
+        months: monthRows.map(r => r.Month),
         bills: rows
-
     };
-
 }

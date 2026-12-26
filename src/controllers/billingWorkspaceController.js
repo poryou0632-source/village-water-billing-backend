@@ -8,104 +8,9 @@ import { pool } from "../config/db.js";
 
 export async function getBillingWorkspaceData(req, res) {
     try {
-        const month = req.query.month || null;
 
         // =====================================
-        // Query Billing Workspace
-        // คำนวณสถานะจาก DueDate
-        // =====================================
-
-        const query = `
-            SELECT
-                b.BillID,
-                b.CustomerID,
-                b.ReadingID,
-                b.BillingMonth,
-
-                b.UsageUnit,
-                b.Amount,
-
-                b.IssueDate,
-                b.DueDate,
-
-                CASE
-                    WHEN b.Status = 'Paid'
-                        THEN 'Paid'
-
-                    WHEN b.Status = 'PendingVerification'
-                        THEN 'PendingVerification'
-
-                    WHEN b.Status = 'Unpaid'
-                         AND DATE(b.DueDate) < CURDATE()
-                        THEN 'Overdue'
-
-                    WHEN b.Status = 'Unpaid'
-                        THEN 'Unpaid'
-
-                    ELSE b.Status
-                END AS EffectiveStatus,
-
-                b.CreatedAt,
-                b.UpdatedAt,
-
-                c.CustomerCode,
-                c.CustomerName,
-                c.HouseNo,
-                c.Phone,
-
-                p.PaymentID,
-                p.PaymentMethod,
-                p.PaymentDate,
-                p.PaymentStatus
-
-            FROM bills b
-
-            INNER JOIN customers c
-                ON c.CustomerID = b.CustomerID
-
-            LEFT JOIN (
-                SELECT
-                    ranked.PaymentID,
-                    ranked.BillID,
-                    ranked.PaymentMethod,
-                    ranked.PaymentDate,
-                    ranked.Status AS PaymentStatus
-                FROM (
-                    SELECT
-                        p1.*,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY p1.BillID
-                            ORDER BY
-                                p1.PaymentDate DESC,
-                                p1.PaymentID DESC
-                        ) AS rn
-                    FROM payments p1
-                ) ranked
-                WHERE ranked.rn = 1
-            ) p
-                ON p.BillID = b.BillID
-
-            WHERE 1 = 1
-            ${month ? "AND DATE_FORMAT(b.BillingMonth, '%Y-%m') = ?" : ""}
-
-            ORDER BY
-                b.BillingMonth DESC,
-                c.CustomerCode ASC
-        `;
-
-        const params = month ? [month] : [];
-
-        // =====================================
-        // Execute Billing Query
-        // =====================================
-
-        const [rows] = await pool.query(
-            query,
-            params
-        );
-
-        // =====================================
-        // Available Billing Months
+        // 1. Available Billing Months
         // =====================================
 
         const [monthRows] = await pool.query(`
@@ -123,8 +28,136 @@ export async function getBillingWorkspaceData(req, res) {
         `);
 
         // =====================================
-        // Summary
-        // ใช้ EffectiveStatus ที่คำนวณจาก DueDate
+        // 2. Select Billing Month
+        // =====================================
+
+        const requestedMonth = req.query.month || null;
+
+        const selectedMonth =
+            requestedMonth ||
+            monthRows[0]?.Month ||
+            "";
+
+        // ตรวจสอบรูปแบบเดือน
+        if (
+            selectedMonth &&
+            !/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "รูปแบบเดือนที่เลือกไม่ถูกต้อง"
+            });
+        }
+
+        // =====================================
+        // 3. Query Billing Workspace
+        // กรองตาม BillingMonth เท่านั้น
+        // =====================================
+
+        let rows = [];
+
+        if (selectedMonth) {
+
+            const query = `
+                SELECT
+                    b.BillID,
+                    b.CustomerID,
+                    b.ReadingID,
+                    b.BillingMonth,
+
+                    b.UsageUnit,
+                    b.Amount,
+
+                    b.IssueDate,
+                    b.DueDate,
+
+                    CASE
+                        WHEN b.Status = 'Paid'
+                            THEN 'Paid'
+
+                        WHEN b.Status = 'PendingVerification'
+                            THEN 'PendingVerification'
+
+                        WHEN b.Status = 'Unpaid'
+                             AND DATE(b.DueDate) < CURDATE()
+                            THEN 'Overdue'
+
+                        WHEN b.Status = 'Unpaid'
+                            THEN 'Unpaid'
+
+                        ELSE b.Status
+                    END AS EffectiveStatus,
+
+                    b.CreatedAt,
+                    b.UpdatedAt,
+
+                    c.CustomerCode,
+                    c.CustomerName,
+                    c.HouseNo,
+                    c.Phone,
+
+                    p.PaymentID,
+                    p.PaymentMethod,
+                    p.PaymentDate,
+                    p.PaymentStatus
+
+                FROM bills b
+
+                INNER JOIN customers c
+                    ON c.CustomerID = b.CustomerID
+
+                LEFT JOIN (
+                    SELECT
+                        ranked.PaymentID,
+                        ranked.BillID,
+                        ranked.PaymentMethod,
+                        ranked.PaymentDate,
+                        ranked.Status AS PaymentStatus
+
+                    FROM (
+                        SELECT
+                            p1.*,
+
+                            ROW_NUMBER() OVER (
+                                PARTITION BY p1.BillID
+                                ORDER BY
+                                    p1.PaymentDate DESC,
+                                    p1.PaymentID DESC
+                            ) AS rn
+
+                        FROM payments p1
+
+                    ) ranked
+
+                    WHERE ranked.rn = 1
+
+                ) p
+                    ON p.BillID = b.BillID
+
+                WHERE b.BillingMonth >= ?
+                  AND b.BillingMonth < DATE_ADD(
+                      ?,
+                      INTERVAL 1 MONTH
+                  )
+
+                ORDER BY
+                    b.BillingMonth DESC,
+                    c.CustomerCode ASC
+            `;
+
+            const monthStart = `${selectedMonth}-01`;
+
+            const [result] = await pool.query(
+                query,
+                [monthStart, monthStart]
+            );
+
+            rows = result;
+        }
+
+        // =====================================
+        // 4. Summary
+        // คำนวณเฉพาะเดือนที่เลือก
         // =====================================
 
         const summary = {
@@ -155,13 +188,14 @@ export async function getBillingWorkspaceData(req, res) {
         };
 
         // =====================================
-        // Response
+        // 5. Response
         // =====================================
 
         return res.json({
+
             success: true,
 
-            currentMonth: month,
+            currentMonth: selectedMonth,
 
             months: monthRows.map(
                 row => row.Month
@@ -170,6 +204,7 @@ export async function getBillingWorkspaceData(req, res) {
             summary,
 
             data: rows.map(row => ({
+
                 BillID: row.BillID,
 
                 CustomerID: row.CustomerID,
@@ -196,7 +231,6 @@ export async function getBillingWorkspaceData(req, res) {
                         ? null
                         : Number(row.Amount),
 
-                // ค่าน้ำหน่วยละ 6 บาท
                 WaterCharge:
                     row.Amount === null
                         ? null
@@ -211,7 +245,6 @@ export async function getBillingWorkspaceData(req, res) {
 
                 DueDate: row.DueDate,
 
-                // สถานะที่คำนวณจากวันครบกำหนด
                 Status: row.EffectiveStatus,
 
                 PaymentID: row.PaymentID,
@@ -225,21 +258,26 @@ export async function getBillingWorkspaceData(req, res) {
                 CreatedAt: row.CreatedAt,
 
                 UpdatedAt: row.UpdatedAt
+
             }))
+
         });
 
     } catch (err) {
+
         console.error(
             "getBillingWorkspaceData error:",
             err
         );
 
         return res.status(500).json({
+
             success: false,
 
             message:
                 err.message ||
                 "ไม่สามารถโหลดข้อมูล Billing Workspace ได้"
+
         });
     }
 }

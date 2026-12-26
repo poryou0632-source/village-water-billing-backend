@@ -81,15 +81,33 @@ function formatLocalDate(date) {
 // POST /api/billing/generate
 // =====================================
 
-export async function generateBills(month) {
-    validateMonth(month);
+export async function generateBills(readingMonth) {
+    validateMonth(readingMonth);
+
+    // รอบบิลใช้เดือนเดียวกับเดือนที่จดมิเตอร์
+    const billingMonth = readingMonth;
+
+    // กันยายน 2026 เป็นเดือนตั้งต้น ไม่มีการสร้างบิล
+    if (readingMonth === "2026-09") {
+        return {
+            success: true,
+            readingMonth,
+            billingMonth: null,
+            created: 0,
+            updated: 0,
+            unchanged: 0,
+            skipped: [],
+            message: "เดือนตั้งต้น ไม่สร้างใบแจ้งหนี้"
+        };
+    }
+
+    const readingMonthStart = `${readingMonth}-01`;
+    const billingMonthStart = `${billingMonth}-01`;
 
     const connection = await pool.getConnection();
 
     try {
         await connection.beginTransaction();
-
-        const monthStart = `${month}-01`;
 
         // ---------------------------------
         // 1. อ่านบิลที่มีอยู่แล้วในเดือนนี้
@@ -98,18 +116,21 @@ export async function generateBills(month) {
         const [existingBills] = await connection.query(
             `
             SELECT
-                BillID,
-                CustomerID,
-                ReadingID,
-                UsageUnit,
-                Amount,
-                Status
-            FROM bills
-            WHERE BillingMonth >= ?
-              AND BillingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+                b.BillID,
+                b.CustomerID,
+                b.ReadingID,
+                b.UsageUnit,
+                b.Amount,
+                b.Status,
+                b.BillingMonth
+            FROM bills b
+            INNER JOIN meter_readings mr
+                ON mr.ReadingID = b.ReadingID
+            WHERE mr.ReadingMonth >= ?
+              AND mr.ReadingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
             FOR UPDATE
             `,
-            [monthStart, monthStart]
+            [billingMonthStart, billingMonthStart]
         );
 
         const billsByReading = new Map();
@@ -178,7 +199,7 @@ export async function generateBills(month) {
 
             FOR UPDATE
             `,
-            [monthStart, monthStart]
+            [readingMonthStart, readingMonthStart]
         );
 
         const blockedCustomers = new Map();
@@ -263,10 +284,10 @@ export async function generateBills(month) {
             FOR UPDATE
             `,
             [
-                monthStart,
-                monthStart,
-                monthStart,
-                monthStart
+                readingMonthStart,
+                readingMonthStart,
+                readingMonthStart,
+                readingMonthStart
             ]
         );
 
@@ -492,6 +513,23 @@ export async function generateBills(month) {
             if (existingBill) {
                 seenCustomers.add(customerID);
 
+                // ปรับป้ายรอบบิลของบิลเดิมให้ตรงกับ ReadingMonth
+                // โดยไม่เปลี่ยน BillID, สถานะ หรือประวัติการชำระเงิน
+                if (
+                    String(existingBill.BillingMonth).slice(0, 7) !== billingMonth
+                ) {
+                    await connection.query(
+                        `
+                        UPDATE bills
+                        SET
+                            BillingMonth = ?,
+                            UpdatedAt = CURRENT_TIMESTAMP
+                        WHERE BillID = ?
+                        `,
+                        [billingMonthStart, existingBill.BillID]
+                    );
+                }
+
                 if (existingBill.Status !== "Unpaid") {
                     unchanged++;
 
@@ -584,7 +622,7 @@ export async function generateBills(month) {
                 [
                     reading.CustomerID,
                     reading.ReadingID,
-                    monthStart,
+                    billingMonthStart,
                     usage,
                     amount,
                     issueDate,
@@ -605,7 +643,8 @@ export async function generateBills(month) {
 
         return {
             success: true,
-            month,
+            readingMonth,
+            billingMonth,
             pricePerUnit: PRICE_PER_UNIT,
             created,
             updated,
@@ -680,8 +719,8 @@ export async function exportBillingPDF(month, res) {
                 b.BillID
             ) AS ReferenceNo,
 
-            b.BillingMonth AS BillMonth,
-            b.BillingMonth,
+            DATE_FORMAT(b.BillingMonth, '%Y-%m-%d') AS BillMonth,
+            DATE_FORMAT(b.BillingMonth, '%Y-%m-%d') AS BillingMonth,
             b.UsageUnit,
             b.Amount,
             b.Amount AS WaterCharge,
@@ -705,15 +744,15 @@ export async function exportBillingPDF(month, res) {
             r.OldFinalReading,
             r.NewInitialReading,
 
-            oldMr.PreviousReading AS OldPreviousReading,
+            oldMr.CurrentReading AS OldPreviousReading,
 
             CASE
                 WHEN r.RequestID IS NOT NULL
                 AND r.OldFinalReadingKnown = 1
                 AND r.OldFinalReading IS NOT NULL
-                AND oldMr.PreviousReading IS NOT NULL
+                AND oldMr.CurrentReading IS NOT NULL
                 THEN ABS(
-                    r.OldFinalReading - oldMr.PreviousReading
+                    r.OldFinalReading - oldMr.CurrentReading
                 )
                 ELSE NULL
             END AS OldMeterUsage,
@@ -735,12 +774,12 @@ export async function exportBillingPDF(month, res) {
             ON r.NewMeterID = mr.MeterID
            AND r.Status = 'Approved'
            AND r.ReplacementDate >= DATE_FORMAT(
-                b.BillingMonth,
+                mr.ReadingMonth,
                 '%Y-%m-01'
            )
            AND r.ReplacementDate < DATE_ADD(
                 DATE_FORMAT(
-                    b.BillingMonth,
+                    mr.ReadingMonth,
                     '%Y-%m-01'
                 ),
                 INTERVAL 1 MONTH
@@ -916,15 +955,30 @@ export async function getBillDetail(billId, customerId) {
                 b.BillID
             ) AS ReferenceNo,
 
-            b.BillingMonth AS BillMonth,
-            b.BillingMonth,
+            DATE_FORMAT(b.BillingMonth, '%Y-%m-%d') AS BillMonth,
+            DATE_FORMAT(b.BillingMonth, '%Y-%m-%d') AS BillingMonth,
             b.UsageUnit,
             b.Amount,
             b.Amount AS WaterCharge,
             b.Amount AS TotalAmount,
             b.IssueDate,
             b.DueDate,
-            b.Status,
+            CASE
+                WHEN b.Status = 'Paid'
+                    THEN 'Paid'
+
+                WHEN b.Status = 'PendingVerification'
+                    THEN 'PendingVerification'
+
+                WHEN b.Status = 'Unpaid'
+                    AND DATE(b.DueDate) < CURDATE()
+                    THEN 'Overdue'
+
+                WHEN b.Status = 'Unpaid'
+                    THEN 'Unpaid'
+
+                ELSE b.Status
+            END AS Status,
 
             c.CustomerID,
             c.CustomerCode,
@@ -943,15 +997,15 @@ export async function getBillDetail(billId, customerId) {
             r.OldFinalReading,
             r.NewInitialReading,
 
-            oldMr.PreviousReading AS OldPreviousReading,
+            oldMr.CurrentReading AS OldPreviousReading,
 
             CASE
                 WHEN r.RequestID IS NOT NULL
                 AND r.OldFinalReadingKnown = 1
                 AND r.OldFinalReading IS NOT NULL
-                AND oldMr.PreviousReading IS NOT NULL
+                AND oldMr.CurrentReading IS NOT NULL
                 THEN ABS(
-                    r.OldFinalReading - oldMr.PreviousReading
+                    r.OldFinalReading - oldMr.CurrentReading
                 )
                 ELSE NULL
             END AS OldMeterUsage,
@@ -973,12 +1027,12 @@ export async function getBillDetail(billId, customerId) {
             ON r.NewMeterID = mr.MeterID
            AND r.Status = 'Approved'
            AND r.ReplacementDate >= DATE_FORMAT(
-                b.BillingMonth,
+                mr.ReadingMonth,
                 '%Y-%m-01'
            )
            AND r.ReplacementDate < DATE_ADD(
                 DATE_FORMAT(
-                    b.BillingMonth,
+                    mr.ReadingMonth,
                     '%Y-%m-01'
                 ),
                 INTERVAL 1 MONTH
@@ -1022,12 +1076,27 @@ export async function getPublicBillDetail(token, customerId) {
                 b.BillID
             ) AS ReferenceNo,
 
-            b.BillingMonth AS BillMonth,
+            DATE_FORMAT(b.BillingMonth, '%Y-%m-%d') AS BillMonth,
             b.UsageUnit,
             b.Amount,
             b.IssueDate,
             b.DueDate,
-            b.Status,
+           CASE
+                WHEN b.Status = 'Paid'
+                    THEN 'Paid'
+
+                WHEN b.Status = 'PendingVerification'
+                    THEN 'PendingVerification'
+
+                WHEN b.Status = 'Unpaid'
+                    AND DATE(b.DueDate) < CURDATE()
+                    THEN 'Overdue'
+
+                WHEN b.Status = 'Unpaid'
+                    THEN 'Unpaid'
+
+                ELSE b.Status
+            END AS Status,
 
             c.CustomerCode,
             c.CustomerName,
