@@ -290,6 +290,207 @@ export async function notifyResident({
     }
 }
 
+// ==========================================
+// แจ้งเตือนลูกบ้านเมื่อมีการปรับยอดบิล
+// ==========================================
+
+export async function notifyBillChange(logId) {
+    let claimed = false;
+
+    try {
+        // 1. ตรวจสอบ LogID
+        const id = Number(logId);
+
+        if (!Number.isInteger(id) || id <= 0) {
+            throw new Error("LogID ไม่ถูกต้อง");
+        }
+
+        // 2. จองรายการแจ้งเตือน
+        // เปลี่ยน Pending -> Processing
+        // เพื่อป้องกันการประมวลผลซ้ำพร้อมกัน
+
+        const [claimResult] = await pool.execute(
+            `
+            UPDATE bill_change_logs
+            SET NotificationStatus = 'Processing'
+            WHERE LogID = ?
+              AND NotificationStatus = 'Pending'
+            `,
+            [id]
+        );
+
+        if (claimResult.affectedRows !== 1) {
+            return {
+                success: false,
+                status: "Skipped",
+                reason: "รายการนี้ไม่ได้อยู่ในสถานะ Pending หรือถูกประมวลผลแล้ว"
+            };
+        }
+
+        claimed = true;
+
+        // 3. ดึงรายละเอียดรายการปรับยอด
+        const [logs] = await pool.execute(
+            `
+            SELECT
+                l.LogID,
+                l.BillID,
+                l.BillingMonth,
+                l.OldUsageUnit,
+                l.NewUsageUnit,
+                l.OldAmount,
+                l.NewAmount,
+
+                DATE_FORMAT(
+                    l.BillingMonth,
+                    '%Y-%m'
+                ) AS BillingMonthLabel,
+
+                b.CustomerID,
+                c.CustomerName,
+                c.CustomerCode
+
+            FROM bill_change_logs l
+
+            INNER JOIN bills b
+                ON b.BillID = l.BillID
+
+            INNER JOIN customers c
+                ON c.CustomerID = b.CustomerID
+
+            WHERE l.LogID = ?
+              AND l.NotificationStatus = 'Processing'
+
+            LIMIT 1
+            `,
+            [id]
+        );
+
+        if (logs.length === 0) {
+            throw new Error(
+                `ไม่พบข้อมูลรายการปรับยอด LogID ${id}`
+            );
+        }
+
+        const log = logs[0];
+
+        // 4. สร้างข้อความแจ้งเตือน
+        const monthParts = String(
+            log.BillingMonthLabel
+        ).split("-");
+
+        const thaiMonths = [
+            "มกราคม", "กุมภาพันธ์", "มีนาคม",
+            "เมษายน", "พฤษภาคม", "มิถุนายน",
+            "กรกฎาคม", "สิงหาคม", "กันยายน",
+            "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
+        ];
+
+        const monthIndex = Number(monthParts[1]) - 1;
+
+        if (
+            monthParts.length !== 2 ||
+            monthIndex < 0 ||
+            monthIndex > 11
+        ) {
+            throw new Error("รูปแบบ BillingMonth ไม่ถูกต้อง");
+        }
+
+        const thaiMonth =
+            `${thaiMonths[monthIndex]} ${Number(monthParts[0]) + 543}`;
+
+        const message =
+            "📢 แจ้งปรับปรุงยอดค่าน้ำประปา\n\n" +
+            `เรียน คุณ${log.CustomerName}\n\n` +
+            "ระบบได้ปรับปรุงข้อมูลการใช้น้ำและยอดเรียกเก็บของท่านแล้ว\n\n" +
+            `📅 รอบบิล: ${thaiMonth}\n\n` +
+            "รายละเอียดการเปลี่ยนแปลง\n" +
+            `• ปริมาณน้ำเดิม: ${Number(log.OldUsageUnit).toFixed(3)} หน่วย\n` +
+            `• ปริมาณน้ำใหม่: ${Number(log.NewUsageUnit).toFixed(3)} หน่วย\n` +
+            `• ยอดเงินเดิม: ${Number(log.OldAmount).toFixed(2)} บาท\n` +
+            `• ยอดเงินใหม่: ${Number(log.NewAmount).toFixed(2)} บาท\n\n` +
+            "กรุณาตรวจสอบรายละเอียดใบแจ้งหนี้ผ่านระบบประปาบ้านโสกเดื่อค่ะ";
+
+        // 5. ส่ง LINE ให้ลูกบ้าน
+        const result = await notifyResident({
+            customerId: log.CustomerID,
+            notificationType: "BILL_AMOUNT_UPDATED",
+            message
+        });
+
+        // 6. เปลี่ยนสถานะตามผลการส่ง
+        let finalStatus;
+
+        if (result.status === "Sent") {
+            finalStatus = "Sent";
+        } else if (result.status === "Skipped") {
+            finalStatus = "NotRequired";
+        } else {
+            finalStatus = "Failed";
+        }
+
+        await pool.execute(
+            `
+            UPDATE bill_change_logs
+            SET
+                NotificationStatus = ?,
+                NotificationSentAt =
+                    CASE
+                        WHEN ? = 'Sent' THEN NOW()
+                        ELSE NULL
+                    END
+            WHERE LogID = ?
+              AND NotificationStatus = 'Processing'
+            `,
+            [
+                finalStatus,
+                finalStatus,
+                id
+            ]
+        );
+
+        return {
+            success: result.status === "Sent",
+            status: finalStatus,
+            logId: id,
+            notificationId: result.notificationId || null,
+            error: result.error || result.reason || null
+        };
+
+    } catch (error) {
+        console.error(
+            `[BILL CHANGE NOTIFICATION] LogID ${logId}:`,
+            error.message
+        );
+
+        // 7. บันทึก Failed หากจองรายการไว้แล้ว
+        if (claimed) {
+            try {
+                await pool.execute(
+                    `
+                    UPDATE bill_change_logs
+                    SET NotificationStatus = 'Failed'
+                    WHERE LogID = ?
+                      AND NotificationStatus = 'Processing'
+                    `,
+                    [Number(logId)]
+                );
+            } catch (updateError) {
+                console.error(
+                    "[BILL CHANGE NOTIFICATION] Status update failed:",
+                    updateError.message
+                );
+            }
+        }
+
+        return {
+            success: false,
+            status: "Failed",
+            logId,
+            error: error.message
+        };
+    }
+}
 
 // ==========================================
 // แจ้งเตือน Admin ทุกคนที่เชื่อม LINE แล้ว

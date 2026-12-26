@@ -1033,22 +1033,119 @@ export async function updateMeterReading(req, res, next) {
 // =====================================================
 
 export async function deleteMeterReading(req, res, next) {
-    try {
-        const [result] = await pool.query(
-            "DELETE FROM meter_readings WHERE ReadingID = ?",
-            [req.params.id]
-        );
+    let connection = null;
+    let transactionStarted = false;
 
-        if (result.affectedRows === 0) {
-            return res.status(404).json({
-                message: `Meter Reading with ID ${req.params.id} not found.`
+    try {
+        // 1. ตรวจสอบ ReadingID ก่อนเปิด Connection
+        const readingID = Number(req.params.id);
+
+        if (!Number.isInteger(readingID) || readingID <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "ReadingID ไม่ถูกต้อง"
             });
         }
 
-        res.json({
-            message: "Meter Reading deleted successfully."
+        // 2. เปิด Connection หลังผ่าน Validation
+        connection = await pool.getConnection();
+
+        await connection.beginTransaction();
+        transactionStarted = true;
+
+        // 3. ตรวจสอบรายการอ่านมิเตอร์และล็อกแถว
+        const [readingRows] = await connection.query(
+            `
+            SELECT
+                ReadingID,
+                MeterID,
+                ReadingMonth,
+                Status
+            FROM meter_readings
+            WHERE ReadingID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [readingID]
+        );
+
+        if (readingRows.length === 0) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(404).json({
+                success: false,
+                message: `ไม่พบรายการอ่านมิเตอร์ ReadingID ${readingID}`
+            });
+        }
+
+        // 4. ตรวจสอบว่ามีบิลเชื่อมโยงหรือไม่
+        const [billRows] = await connection.query(
+            `
+            SELECT
+                BillID,
+                Status
+            FROM bills
+            WHERE ReadingID = ?
+            LIMIT 1
+            `,
+            [readingID]
+        );
+
+        if (billRows.length > 0) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(409).json({
+                success: false,
+                code: "METER_READING_HAS_BILL",
+                message:
+                    "ไม่สามารถลบรายการอ่านมิเตอร์นี้ได้ เนื่องจากมีใบแจ้งหนี้เชื่อมโยงอยู่ กรุณาตรวจสอบหรือดำเนินการแก้ไขผ่านกระบวนการจัดการบิล",
+                data: {
+                    ReadingID: readingID,
+                    BillID: billRows[0].BillID,
+                    BillStatus: billRows[0].Status
+                }
+            });
+        }
+
+        // 5. ลบรายการที่ไม่มีบิลเชื่อมโยง
+        const [deleteResult] = await connection.query(
+            `
+            DELETE FROM meter_readings
+            WHERE ReadingID = ?
+            `,
+            [readingID]
+        );
+
+        if (deleteResult.affectedRows !== 1) {
+            throw new Error(
+                "ไม่สามารถลบรายการอ่านมิเตอร์ได้ กรุณาลองใหม่"
+            );
+        }
+
+        await connection.commit();
+        transactionStarted = false;
+
+        return res.json({
+            success: true,
+            message: "ลบรายการอ่านมิเตอร์เรียบร้อย",
+            data: {
+                ReadingID: readingID
+            }
         });
+
     } catch (err) {
+        if (transactionStarted && connection) {
+            await connection.rollback();
+            transactionStarted = false;
+        }
+
         next(err);
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 }

@@ -1,6 +1,4 @@
 
-// src/services/billingWorkspaceService.js
-
 import { pool } from "../config/db.js";
 
 export async function getBillingWorkspace(month) {
@@ -21,10 +19,11 @@ export async function getBillingWorkspace(month) {
             c.CustomerName,
             c.HouseNo,
 
+            -- เดือนที่เรียกเก็บ ยึด BillingMonth
             DATE_FORMAT(
                 b.BillingMonth,
                 '%Y-%m-%d'
-            ) AS BillMonth,
+            ) AS BillingMonth,
 
             b.UsageUnit,
 
@@ -73,6 +72,10 @@ export async function getBillingWorkspace(month) {
         ORDER BY Month DESC
         `
     );
+
+    // =====================================
+    // Return Data
+    // =====================================
 
     return {
         months: monthRows.map(r => r.Month),

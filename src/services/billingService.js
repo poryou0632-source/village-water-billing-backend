@@ -3,6 +3,8 @@ import { generateInvoicePDF } from "../utils/invoiceGenerator.js";
 import QRCode from "qrcode";
 import { randomBytes } from "node:crypto";
 
+import { notifyBillChange } from "./notificationService.js";
+
 const PRICE_PER_UNIT = 6;
 
 // =====================================
@@ -31,30 +33,56 @@ function toNumber(value) {
     return Number.isFinite(number) ? number : null;
 }
 
-// คำนวณการใช้น้ำ โดยรองรับกรณีเลขมิเตอร์วนกลับ
+// =====================================
+// METER USAGE CALCULATION
+// ให้หลักการตรงกับ meterController.js
+// =====================================
+
+const METER_REGISTER_MAX = 9999;
+const METER_REGISTER_CYCLE = 10000;
+
+const ROLLOVER_PREVIOUS_MIN = 9900;
+const ROLLOVER_CURRENT_MAX = 99;
+
 function calculateUsage(previous, current) {
     if (
         previous === null ||
         current === null ||
+        !Number.isFinite(previous) ||
+        !Number.isFinite(current) ||
         previous < 0 ||
-        current < 0
+        previous > METER_REGISTER_MAX ||
+        current < 0 ||
+        current > METER_REGISTER_MAX
     ) {
         return null;
     }
 
-    return Math.abs(current - previous);
+    let usage;
+
+    if (current >= previous) {
+        usage = current - previous;
+    } else if (
+        previous >= ROLLOVER_PREVIOUS_MIN &&
+        current <= ROLLOVER_CURRENT_MAX
+    ) {
+        usage =
+            (METER_REGISTER_CYCLE - previous) + current;
+    } else {
+        usage = Math.abs(current - previous);
+    }
+
+    return Number(usage.toFixed(3));
 }
 
 function isValidUsage(previous, current, usage) {
     if (
         previous === null ||
         current === null ||
-        usage === null
+        usage === null ||
+        !Number.isFinite(usage) ||
+        usage < 0
     ) {
-        return false;
-    }
-
-    if (previous < 0 || current < 0 || usage < 0) {
         return false;
     }
 
@@ -69,6 +97,31 @@ function isValidUsage(previous, current, usage) {
     );
 }
 
+// =====================================
+// BILL AUTO UPDATE ELIGIBILITY
+// =====================================
+
+export function canAutoUpdateExistingBill(bill) {
+    if (Number(bill.HasProtectedPayment) === 1) {
+        return {
+            allowed: false,
+            reason: "พบ Payment ที่กำลังดำเนินการหรือยืนยันแล้ว"
+        };
+    }
+
+    if (!["Unpaid", "Overdue"].includes(bill.EffectiveStatus)) {
+        return {
+            allowed: false,
+            reason: `บิลมีสถานะ ${bill.EffectiveStatus}`
+        };
+    }
+
+    return {
+        allowed: true,
+        reason: null
+    };
+}
+
 function formatLocalDate(date) {
     return [
         date.getFullYear(),
@@ -81,7 +134,7 @@ function formatLocalDate(date) {
 // POST /api/billing/generate
 // =====================================
 
-export async function generateBills(readingMonth) {
+export async function generateBills(readingMonth, billingPool = pool) {
     validateMonth(readingMonth);
 
     // รอบบิลใช้เดือนเดียวกับเดือนที่จดมิเตอร์
@@ -104,7 +157,11 @@ export async function generateBills(readingMonth) {
     const readingMonthStart = `${readingMonth}-01`;
     const billingMonthStart = `${billingMonth}-01`;
 
-    const connection = await pool.getConnection();
+    const connection = await billingPool.getConnection();
+
+    let connectionReleased = false;
+    let transactionCommitted = false;
+    const pendingNotificationLogIds = [];
 
     try {
         await connection.beginTransaction();
@@ -112,7 +169,6 @@ export async function generateBills(readingMonth) {
         // ---------------------------------
         // 1. อ่านบิลที่มีอยู่แล้วในเดือนนี้
         // ---------------------------------
-
         const [existingBills] = await connection.query(
             `
             SELECT
@@ -122,12 +178,31 @@ export async function generateBills(readingMonth) {
                 b.UsageUnit,
                 b.Amount,
                 b.Status,
-                b.BillingMonth
+                b.BillingMonth,
+
+                CASE
+                    WHEN b.Status = 'Unpaid'
+                        AND DATE(b.DueDate) < CURDATE()
+                    THEN 'Overdue'
+                    ELSE b.Status
+                END AS EffectiveStatus,
+
+                EXISTS (
+                    SELECT 1
+                    FROM payments p
+                    WHERE p.BillID = b.BillID
+                    AND p.Status IN (
+                        'Pending',
+                        'UnderReview',
+                        'Verified'
+                    )
+                ) AS HasProtectedPayment
+
             FROM bills b
-            INNER JOIN meter_readings mr
-                ON mr.ReadingID = b.ReadingID
-            WHERE mr.ReadingMonth >= ?
-              AND mr.ReadingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+
+            WHERE b.BillingMonth >= ?
+            AND b.BillingMonth < DATE_ADD(?, INTERVAL 1 MONTH)
+
             FOR UPDATE
             `,
             [billingMonthStart, billingMonthStart]
@@ -513,36 +588,21 @@ export async function generateBills(readingMonth) {
             if (existingBill) {
                 seenCustomers.add(customerID);
 
-                // ปรับป้ายรอบบิลของบิลเดิมให้ตรงกับ ReadingMonth
-                // โดยไม่เปลี่ยน BillID, สถานะ หรือประวัติการชำระเงิน
-                if (
-                    String(existingBill.BillingMonth).slice(0, 7) !== billingMonth
-                ) {
-                    await connection.query(
-                        `
-                        UPDATE bills
-                        SET
-                            BillingMonth = ?,
-                            UpdatedAt = CURRENT_TIMESTAMP
-                        WHERE BillID = ?
-                        `,
-                        [billingMonthStart, existingBill.BillID]
-                    );
-                }
+            // ตรวจสอบสิทธิ์ในการปรับยอดด้วยกฎกลาง
+            const eligibility = canAutoUpdateExistingBill(existingBill);
 
-                if (existingBill.Status !== "Unpaid") {
-                    unchanged++;
+            if (!eligibility.allowed) {
+                unchanged++;
 
-                    skipped.push({
-                        readingID: reading.ReadingID,
-                        customerID: reading.CustomerID,
-                        reason:
-                            `บิลเดิมมีสถานะ ${existingBill.Status} ` +
-                            "จึงไม่อัปเดตยอดอัตโนมัติ"
-                    });
+                skipped.push({
+                    readingID: reading.ReadingID,
+                    customerID: reading.CustomerID,
+                    billID: existingBill.BillID,
+                    reason: eligibility.reason
+                });
 
-                    continue;
-                }
+                continue;
+            }
 
                 const oldUsage = Number(
                     existingBill.UsageUnit
@@ -556,7 +616,8 @@ export async function generateBills(readingMonth) {
                     oldUsage !== usage ||
                     oldAmount !== amount
                 ) {
-                    await connection.query(
+                                        
+                    const [updateResult] = await connection.query(
                         `
                         UPDATE bills
                         SET
@@ -564,7 +625,13 @@ export async function generateBills(readingMonth) {
                             Amount = ?,
                             UpdatedAt = CURRENT_TIMESTAMP
                         WHERE BillID = ?
-                          AND Status = 'Unpaid'
+                            AND Status IN ('Unpaid', 'Overdue')
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM payments p
+                                WHERE p.BillID = bills.BillID
+                                AND p.Status IN ('Pending', 'UnderReview', 'Verified')
+                            )
                         `,
                         [
                             usage,
@@ -573,7 +640,49 @@ export async function generateBills(readingMonth) {
                         ]
                     );
 
-                    updated++;
+                    // บันทึกประวัติเฉพาะเมื่อ UPDATE บิลสำเร็จจริง
+                    if (updateResult.affectedRows === 1) {
+                        const [logResult] = await connection.query(
+                            `
+                            INSERT INTO bill_change_logs (
+                                BillID,
+                                ReadingID,
+                                BillingMonth,
+                                OldUsageUnit,
+                                NewUsageUnit,
+                                OldAmount,
+                                NewAmount,
+                                ChangeSource,
+                                ChangeReason,
+                                NotificationStatus
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, 'System', ?, 'Pending')
+                            `,
+                            [
+                                existingBill.BillID,
+                                reading.ReadingID,
+                                existingBill.BillingMonth,
+                                oldUsage,
+                                usage,
+                                oldAmount,
+                                amount,
+                                "ปรับยอดอัตโนมัติจากการแก้ไขข้อมูลการอ่านมิเตอร์"
+                            ]
+                        );
+
+                        pendingNotificationLogIds.push(logResult.insertId);
+                        updated++;
+                    } else {
+                        unchanged++;
+
+                        skipped.push({
+                            readingID: reading.ReadingID,
+                            customerID: reading.CustomerID,
+                            billID: existingBill.BillID,
+                            reason: "ไม่สามารถปรับปรุงบิลได้ เนื่องจากสถานะบิลเปลี่ยนแปลง"
+                        });
+                    }
+
                 } else {
                     unchanged++;
                 }
@@ -640,6 +749,45 @@ export async function generateBills(readingMonth) {
         }
 
         await connection.commit();
+        transactionCommitted = true;
+
+        // ปิด Database Connection ก่อนส่ง LINE
+        connection.release();
+        connectionReleased = true;
+
+        // ส่ง LINE หลัง Transaction สำเร็จเท่านั้น
+        const notificationResults = await Promise.all(
+            pendingNotificationLogIds.map(async (logId) => {
+                try {
+                    return await notifyBillChange(logId);
+                } catch (error) {
+                    console.error(
+                        `[BILL CHANGE NOTIFICATION] LogID ${logId}:`,
+                        error.message
+                    );
+
+                    return {
+                        success: false,
+                        status: "Failed",
+                        logId,
+                        error: error.message
+                    };
+                }
+            })
+        );
+
+        const notificationSummary = {
+            total: notificationResults.length,
+            sent: notificationResults.filter(
+                item => item.status === "Sent"
+            ).length,
+            failed: notificationResults.filter(
+                item => item.status === "Failed"
+            ).length,
+            notRequired: notificationResults.filter(
+                item => item.status === "NotRequired"
+            ).length
+        };
 
         return {
             success: true,
@@ -650,24 +798,30 @@ export async function generateBills(readingMonth) {
             updated,
             unchanged,
             skippedCount: skipped.length,
-            skipped
+            skipped,
+            notificationSummary
         };
+        } catch (err) {
+            // Rollback เฉพาะกรณีที่ Transaction ยังไม่ Commit
+            if (!transactionCommitted) {
+                await connection.rollback();
+            }
 
-    } catch (err) {
-        await connection.rollback();
+            if (err.code === "ER_DUP_ENTRY") {
+                throw new Error(
+                    "พบข้อมูลบิลซ้ำ กรุณาตรวจสอบ ReadingID และบิลของเดือนนี้"
+                );
+            }
 
-        if (err.code === "ER_DUP_ENTRY") {
-            throw new Error(
-                "พบข้อมูลบิลซ้ำ กรุณาตรวจสอบ ReadingID และบิลของเดือนนี้"
-            );
+            throw err;
+
+        } finally {
+            // Release เฉพาะกรณีที่ยังไม่ได้ Release
+            if (!connectionReleased) {
+                connection.release();
+            }
         }
-
-        throw err;
-
-    } finally {
-        connection.release();
     }
-}
 
 // =====================================
 // GET /api/billing/export/pdf
