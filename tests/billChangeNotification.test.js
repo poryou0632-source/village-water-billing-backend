@@ -19,12 +19,18 @@ const MOCK_NOTIFICATION_ID = 70001;
 function createMockDatabase({
     userExists = true,
     lineUserId = "U_TEST_USER",
-    claimSuccess = true
+    claimSuccess = true,
+    initialStatus = "Pending",
+    initialRetryCount = 0,
+    processingIsStale = false
 } = {}) {
     const calls = [];
 
-    // จำลองสถานะ Bill Change Log
-    let currentLogStatus = "Pending";
+    let currentLogStatus = initialStatus;
+    let currentRetryCount = initialRetryCount;
+    let currentProcessingAt = processingIsStale
+        ? "2026-01-01 00:00:00"
+        : null;
 
     const mockExecute = async (sql, params = []) => {
         const normalizedSQL = sql.replace(/\s+/g, " ").trim();
@@ -38,61 +44,58 @@ function createMockDatabase({
         // 1. UPDATE bill_change_logs
         // ----------------------------------
 
-        if (
-            normalizedSQL.startsWith(
-                "UPDATE bill_change_logs"
-            )
-        ) {
-            // จองรายการ Pending -> Processing
-            if (
-                normalizedSQL.includes(
-                    "SET NotificationStatus = 'Processing'"
-                )
-            ) {
-                if (
-                    currentLogStatus === "Pending" &&
-                    claimSuccess
-                ) {
-                    currentLogStatus = "Processing";
+        if (normalizedSQL.startsWith("UPDATE bill_change_logs")) {
 
-                    return [
-                        { affectedRows: 1 },
-                        []
-                    ];
+            // Claim notification: Pending / Failed / Processing
+            if (normalizedSQL.includes("SET RetryCount = RetryCount +")) {
+                let canClaim = false;
+
+                if (currentLogStatus === "Pending") {
+                    canClaim = true;
+                } else if (
+                    currentLogStatus === "Failed" &&
+                    currentRetryCount < 3
+                ) {
+                    canClaim = true;
+                } else if (
+                    currentLogStatus === "Processing" &&
+                    processingIsStale &&
+                    currentRetryCount < 3
+                ) {
+                    canClaim = true;
                 }
 
-                return [
-                    { affectedRows: 0 },
-                    []
-                ];
+                if (!claimSuccess || !canClaim) {
+                    return [{ affectedRows: 0 }, []];
+                }
+
+                if (
+                    currentLogStatus === "Failed" ||
+                    currentLogStatus === "Processing"
+                ) {
+                    currentRetryCount++;
+                }
+
+                currentLogStatus = "Processing";
+                currentProcessingAt = "NOW";
+
+                return [{ affectedRows: 1 }, []];
             }
 
-            // อัปเดตสถานะหลังส่งข้อความ
-            if (
-                normalizedSQL.includes(
-                    "SET NotificationStatus = ?"
-                )
-            ) {
+            // Update status after sending
+            if (normalizedSQL.includes("SET NotificationStatus = ?")) {
                 currentLogStatus = params[0];
+                currentProcessingAt = null;
 
-                return [
-                    { affectedRows: 1 },
-                    []
-                ];
+                return [{ affectedRows: 1 }, []];
             }
 
-            // กรณีเกิด Error และเปลี่ยนเป็น Failed
-            if (
-                normalizedSQL.includes(
-                    "SET NotificationStatus = 'Failed'"
-                )
-            ) {
+            // Error: mark as Failed
+            if (normalizedSQL.includes("SET NotificationStatus = 'Failed'")) {
                 currentLogStatus = "Failed";
+                currentProcessingAt = null;
 
-                return [
-                    { affectedRows: 1 },
-                    []
-                ];
+                return [{ affectedRows: 1 }, []];
             }
 
             throw new Error(
@@ -104,93 +107,69 @@ function createMockDatabase({
         // 2. SELECT bill_change_logs
         // ----------------------------------
 
-        if (
-            normalizedSQL.includes(
-                "FROM bill_change_logs l"
-            )
-        ) {
+        if (normalizedSQL.includes("FROM bill_change_logs l")) {
             if (currentLogStatus !== "Processing") {
                 return [[], []];
             }
 
-            return [[
-                {
-                    LogID: MOCK_LOG_ID,
-                    BillID: 5001,
-                    BillingMonth: "2026-10-01",
-                    BillingMonthLabel: "2026-10",
-                    OldUsageUnit: 10,
-                    NewUsageUnit: 12,
-                    OldAmount: 60,
-                    NewAmount: 72,
-                    CustomerID: 2001,
-                    CustomerName: "ทดสอบลูกบ้าน",
-                    CustomerCode: "S001"
-                }
-            ], []];
+            return [[{
+                LogID: MOCK_LOG_ID,
+                BillID: 5001,
+                BillingMonth: "2026-10-01",
+                BillingMonthLabel: "2026-10",
+                OldUsageUnit: 10,
+                NewUsageUnit: 12,
+                OldAmount: 60,
+                NewAmount: 72,
+                CustomerID: 2001,
+                CustomerName: "ทดสอบลูกบ้าน",
+                CustomerCode: "S001"
+            }], []];
         }
 
         // ----------------------------------
         // 3. SELECT users
         // ----------------------------------
 
-        if (
-            normalizedSQL.includes("FROM users")
-        ) {
+        if (normalizedSQL.includes("FROM users")) {
             if (!userExists) {
                 return [[], []];
             }
 
-            return [[
-                {
-                    UserID: 3001,
-                    CustomerID: 2001,
-                    LineUserID: lineUserId
-                }
-            ], []];
+            return [[{
+                UserID: 3001,
+                CustomerID: 2001,
+                LineUserID: lineUserId
+            }], []];
         }
 
         // ----------------------------------
         // 4. INSERT notifications
         // ----------------------------------
 
-        if (
-            normalizedSQL.startsWith(
-                "INSERT INTO notifications"
-            )
-        ) {
-            return [
-                {
-                    insertId: MOCK_NOTIFICATION_ID
-                },
-                []
-            ];
+        if (normalizedSQL.startsWith("INSERT INTO notifications")) {
+            return [{
+                insertId: MOCK_NOTIFICATION_ID
+            }, []];
         }
 
         // ----------------------------------
         // 5. UPDATE notifications
         // ----------------------------------
 
-        if (
-            normalizedSQL.startsWith(
-                "UPDATE notifications"
-            )
-        ) {
-            return [
-                { affectedRows: 1 },
-                []
-            ];
+        if (normalizedSQL.startsWith("UPDATE notifications")) {
+            return [{ affectedRows: 1 }, []];
         }
 
-        throw new Error(
-            `Unexpected SQL: ${normalizedSQL}`
-        );
+        throw new Error(`Unexpected SQL: ${normalizedSQL}`);
     };
 
     return {
         calls,
         mockExecute,
-        getLogStatus: () => currentLogStatus
+        getLogStatus: () => currentLogStatus,
+        getRetryCount: () => currentRetryCount,
+        getProcessingAt: () => currentProcessingAt
     };
 }
 
@@ -202,6 +181,9 @@ function setupMocks(t, {
     userExists = true,
     lineUserId = "U_TEST_USER",
     claimSuccess = true,
+    initialStatus = "Pending",
+    initialRetryCount = 0,
+    processingIsStale = false,
     lineResponse = {
         ok: true,
         status: 200,
@@ -211,7 +193,10 @@ function setupMocks(t, {
     const database = createMockDatabase({
         userExists,
         lineUserId,
-        claimSuccess
+        claimSuccess,
+        initialStatus,
+        initialRetryCount,
+        processingIsStale
     });
 
     // Mock Database
@@ -221,9 +206,8 @@ function setupMocks(t, {
         database.mockExecute
     );
 
-    // ตั้งค่า Token จำลอง
-    const previousToken =
-        process.env.LINE_CHANNEL_ACCESS_TOKEN;
+    // Mock LINE Token
+    const previousToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
 
     process.env.LINE_CHANNEL_ACCESS_TOKEN =
         "MOCK_LINE_CHANNEL_ACCESS_TOKEN";
@@ -232,12 +216,11 @@ function setupMocks(t, {
         if (previousToken === undefined) {
             delete process.env.LINE_CHANNEL_ACCESS_TOKEN;
         } else {
-            process.env.LINE_CHANNEL_ACCESS_TOKEN =
-                previousToken;
+            process.env.LINE_CHANNEL_ACCESS_TOKEN = previousToken;
         }
     });
 
-    // Mock LINE Messaging API
+    // Mock LINE API
     let fetchCalls = 0;
     const fetchRequests = [];
 
@@ -258,9 +241,7 @@ function setupMocks(t, {
 
     return {
         ...database,
-
         getFetchCalls: () => fetchCalls,
-
         fetchRequests
     };
 }
@@ -268,7 +249,6 @@ function setupMocks(t, {
 // ==========================================
 // TEST 1
 // ส่ง LINE สำเร็จ
-// ต้องเปลี่ยนสถานะเป็น Sent
 // ==========================================
 
 test(
@@ -276,79 +256,43 @@ test(
     async (t) => {
         const mock = setupMocks(t);
 
-        const result = await notifyBillChange(
-            MOCK_LOG_ID
-        );
+        const result = await notifyBillChange(MOCK_LOG_ID);
 
         assert.equal(result.success, true);
         assert.equal(result.status, "Sent");
+        assert.equal(result.logId, MOCK_LOG_ID);
+        assert.equal(result.notificationId, MOCK_NOTIFICATION_ID);
 
-        assert.equal(
-            result.logId,
-            MOCK_LOG_ID
-        );
+        assert.equal(mock.getFetchCalls(), 1);
+        assert.equal(mock.getLogStatus(), "Sent");
 
-        assert.equal(
-            result.notificationId,
-            MOCK_NOTIFICATION_ID
-        );
+        assert.equal(mock.getRetryCount(), 0);
+        assert.equal(mock.getProcessingAt(), null);
 
-        assert.equal(
-            mock.getFetchCalls(),
-            1
-        );
+        assert.ok(mock.calls.some(
+            call => call.sql.includes("SET RetryCount = RetryCount +")
+        ));
 
-        assert.equal(
-            mock.getLogStatus(),
-            "Sent"
-        );
+        assert.ok(mock.calls.some(
+            call => call.sql.startsWith("INSERT INTO notifications")
+        ));
 
-        // ต้องจองรายการเป็น Processing
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.includes(
-                        "SET NotificationStatus = 'Processing'"
-                    )
-            )
-        );
+        assert.ok(mock.calls.some(
+            call =>
+                call.sql.startsWith("UPDATE bill_change_logs") &&
+                call.params[0] === "Sent"
+        ));
 
-        // ต้องสร้างประวัติ Notification
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "INSERT INTO notifications"
-                    )
-            )
-        );
-
-        // ต้องอัปเดต Bill Change Log เป็น Sent
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "UPDATE bill_change_logs"
-                    ) &&
-                    call.params[0] === "Sent"
-            )
-        );
-
-        // ตรวจสอบ URL LINE API
         assert.equal(
             mock.fetchRequests[0].url,
             "https://api.line.me/v2/bot/message/push"
         );
 
-        // ตรวจสอบข้อความที่ส่ง
         const requestBody = JSON.parse(
             mock.fetchRequests[0].options.body
         );
 
-        assert.equal(
-            requestBody.to,
-            "U_TEST_USER"
-        );
+        assert.equal(requestBody.to, "U_TEST_USER");
 
         assert.match(
             requestBody.messages[0].text,
@@ -360,7 +304,6 @@ test(
 // ==========================================
 // TEST 2
 // ลูกบ้านยังไม่ได้เชื่อม LINE
-// ต้องเปลี่ยนสถานะเป็น NotRequired
 // ==========================================
 
 test(
@@ -370,49 +313,26 @@ test(
             userExists: false
         });
 
-        const result = await notifyBillChange(
-            MOCK_LOG_ID
-        );
+        const result = await notifyBillChange(MOCK_LOG_ID);
 
         assert.equal(result.success, false);
+        assert.equal(result.status, "NotRequired");
 
-        assert.equal(
-            result.status,
-            "NotRequired"
-        );
+        assert.equal(mock.getFetchCalls(), 0);
+        assert.equal(mock.getLogStatus(), "NotRequired");
+        assert.equal(mock.getProcessingAt(), null);
 
-        assert.equal(
-            mock.getFetchCalls(),
-            0
-        );
+        assert.ok(mock.calls.some(
+            call => call.sql.startsWith("INSERT INTO notifications")
+        ));
 
-        assert.equal(
-            mock.getLogStatus(),
-            "NotRequired"
-        );
-
-        // ต้องบันทึกประวัติ Notification
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "INSERT INTO notifications"
-                    )
-            )
-        );
-
-        // ต้องไม่ส่ง LINE API
-        assert.equal(
-            mock.fetchRequests.length,
-            0
-        );
+        assert.equal(mock.fetchRequests.length, 0);
     }
 );
 
 // ==========================================
 // TEST 3
 // LINE API ส่งไม่สำเร็จ
-// ต้องเปลี่ยนสถานะเป็น Failed
 // ==========================================
 
 test(
@@ -426,55 +346,32 @@ test(
             }
         });
 
-        const result = await notifyBillChange(
-            MOCK_LOG_ID
-        );
+        const result = await notifyBillChange(MOCK_LOG_ID);
 
         assert.equal(result.success, false);
+        assert.equal(result.status, "Failed");
 
-        assert.equal(
-            result.status,
-            "Failed"
-        );
+        assert.equal(mock.getFetchCalls(), 1);
+        assert.equal(mock.getLogStatus(), "Failed");
+        assert.equal(mock.getProcessingAt(), null);
 
-        assert.equal(
-            mock.getFetchCalls(),
-            1
-        );
+        assert.ok(mock.calls.some(
+            call =>
+                call.sql.startsWith("UPDATE notifications") &&
+                call.params.includes("Failed")
+        ));
 
-        assert.equal(
-            mock.getLogStatus(),
-            "Failed"
-        );
-
-        // ต้องบันทึก Notification เป็น Failed
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "UPDATE notifications"
-                    ) &&
-                    call.params.includes("Failed")
-            )
-        );
-
-        // ต้องเปลี่ยน Bill Change Log เป็น Failed
-        assert.ok(
-            mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "UPDATE bill_change_logs"
-                    ) &&
-                    call.params[0] === "Failed"
-            )
-        );
+        assert.ok(mock.calls.some(
+            call =>
+                call.sql.startsWith("UPDATE bill_change_logs") &&
+                call.params[0] === "Failed"
+        ));
     }
 );
 
 // ==========================================
 // TEST 4
-// Log ถูกประมวลผลไปแล้ว
-// ต้องไม่ส่งซ้ำ
+// รายการไม่พร้อมประมวลผล ต้องไม่ส่งซ้ำ
 // ==========================================
 
 test(
@@ -484,45 +381,134 @@ test(
             claimSuccess: false
         });
 
-        const result = await notifyBillChange(
-            MOCK_LOG_ID
-        );
+        const result = await notifyBillChange(MOCK_LOG_ID);
 
         assert.equal(result.success, false);
+        assert.equal(result.status, "Skipped");
 
-        assert.equal(
-            result.status,
-            "Skipped"
-        );
+        assert.equal(mock.getFetchCalls(), 0);
+        assert.equal(mock.getLogStatus(), "Pending");
 
-        // ต้องไม่เรียก LINE API
-        assert.equal(
-            mock.getFetchCalls(),
-            0
-        );
+        assert.ok(!mock.calls.some(
+            call => call.sql.startsWith("INSERT INTO notifications")
+        ));
 
-        // ต้องไม่สร้าง Notification ใหม่
-        assert.ok(
-            !mock.calls.some(
-                call =>
-                    call.sql.startsWith(
-                        "INSERT INTO notifications"
-                    )
-            )
-        );
+        assert.ok(!mock.calls.some(
+            call => call.sql.includes("FROM users")
+        ));
+    }
+);
 
-        // ต้องไม่ค้นหาข้อมูลลูกบ้าน
-        assert.ok(
-            !mock.calls.some(
-                call =>
-                    call.sql.includes("FROM users")
-            )
-        );
+// ==========================================
+// TEST 5
+// Failed สามารถ Retry ได้
+// ==========================================
 
-        // สถานะเดิมต้องยังเป็น Pending
-        assert.equal(
-            mock.getLogStatus(),
-            "Pending"
-        );
+test(
+    "Failed notification must be retried successfully",
+    async (t) => {
+        const mock = setupMocks(t, {
+            initialStatus: "Failed",
+            initialRetryCount: 0
+        });
+
+        const result = await notifyBillChange(MOCK_LOG_ID);
+
+        assert.equal(result.success, true);
+        assert.equal(result.status, "Sent");
+
+        assert.equal(mock.getFetchCalls(), 1);
+        assert.equal(mock.getLogStatus(), "Sent");
+
+        assert.equal(mock.getRetryCount(), 1);
+        assert.equal(mock.getProcessingAt(), null);
+    }
+);
+
+// ==========================================
+// TEST 6
+// Processing ที่ค้างเกิน 10 นาที Retry ได้
+// ==========================================
+
+test(
+    "Stale Processing notification must be recovered and retried",
+    async (t) => {
+        const mock = setupMocks(t, {
+            initialStatus: "Processing",
+            initialRetryCount: 1,
+            processingIsStale: true
+        });
+
+        const result = await notifyBillChange(MOCK_LOG_ID);
+
+        assert.equal(result.success, true);
+        assert.equal(result.status, "Sent");
+
+        assert.equal(mock.getFetchCalls(), 1);
+        assert.equal(mock.getLogStatus(), "Sent");
+
+        assert.equal(mock.getRetryCount(), 2);
+        assert.equal(mock.getProcessingAt(), null);
+    }
+);
+
+// ==========================================
+// TEST 7
+// Processing ที่ยังไม่เกิน 10 นาที
+// ต้องไม่ Retry
+// ==========================================
+
+test(
+    "Active Processing notification must not be retried",
+    async (t) => {
+        const mock = setupMocks(t, {
+            initialStatus: "Processing",
+            initialRetryCount: 1,
+            processingIsStale: false
+        });
+
+        const result = await notifyBillChange(MOCK_LOG_ID);
+
+        assert.equal(result.success, false);
+        assert.equal(result.status, "Skipped");
+
+        assert.equal(mock.getFetchCalls(), 0);
+        assert.equal(mock.getLogStatus(), "Processing");
+
+        assert.equal(mock.getRetryCount(), 1);
+
+        assert.ok(!mock.calls.some(
+            call => call.sql.startsWith("INSERT INTO notifications")
+        ));
+    }
+);
+
+// ==========================================
+// TEST 8
+// Retry ครบ 3 ครั้งแล้ว
+// ต้องไม่ส่งซ้ำ
+// ==========================================
+
+test(
+    "Notification that reached retry limit must not be retried",
+    async (t) => {
+        const mock = setupMocks(t, {
+            initialStatus: "Failed",
+            initialRetryCount: 3
+        });
+
+        const result = await notifyBillChange(MOCK_LOG_ID);
+
+        assert.equal(result.success, false);
+        assert.equal(result.status, "Skipped");
+
+        assert.equal(mock.getFetchCalls(), 0);
+        assert.equal(mock.getLogStatus(), "Failed");
+
+        assert.equal(mock.getRetryCount(), 3);
+
+        assert.ok(!mock.calls.some(
+            call => call.sql.startsWith("INSERT INTO notifications")
+        ));
     }
 );

@@ -296,25 +296,47 @@ export async function notifyResident({
 
 export async function notifyBillChange(logId) {
     let claimed = false;
+    const id = Number(logId);
 
     try {
         // 1. ตรวจสอบ LogID
-        const id = Number(logId);
-
         if (!Number.isInteger(id) || id <= 0) {
             throw new Error("LogID ไม่ถูกต้อง");
         }
 
         // 2. จองรายการแจ้งเตือน
-        // เปลี่ยน Pending -> Processing
-        // เพื่อป้องกันการประมวลผลซ้ำพร้อมกัน
+        // Pending = ส่งครั้งแรก
+        // Failed = Retry
+        // Processing เกิน 10 นาที = กู้คืนรายการที่ค้าง
+        // RetryCount สูงสุด 3 ครั้ง
 
         const [claimResult] = await pool.execute(
             `
             UPDATE bill_change_logs
-            SET NotificationStatus = 'Processing'
+            SET
+                RetryCount = RetryCount +
+                    CASE
+                        WHEN NotificationStatus IN ('Failed', 'Processing')
+                        THEN 1
+                        ELSE 0
+                    END,
+                NotificationStatus = 'Processing',
+                ProcessingAt = NOW()
             WHERE LogID = ?
-              AND NotificationStatus = 'Pending'
+              AND (
+                    NotificationStatus = 'Pending'
+
+                    OR (
+                        NotificationStatus = 'Failed'
+                        AND RetryCount < 3
+                    )
+
+                    OR (
+                        NotificationStatus = 'Processing'
+                        AND ProcessingAt < NOW() - INTERVAL 10 MINUTE
+                        AND RetryCount < 3
+                    )
+              )
             `,
             [id]
         );
@@ -323,7 +345,7 @@ export async function notifyBillChange(logId) {
             return {
                 success: false,
                 status: "Skipped",
-                reason: "รายการนี้ไม่ได้อยู่ในสถานะ Pending หรือถูกประมวลผลแล้ว"
+                reason: "รายการไม่พร้อมส่ง ถูกประมวลผลแล้ว หรือ Retry ครบกำหนด"
             };
         }
 
@@ -418,7 +440,7 @@ export async function notifyBillChange(logId) {
             message
         });
 
-        // 6. เปลี่ยนสถานะตามผลการส่ง
+        // 6. กำหนดสถานะหลังส่ง
         let finalStatus;
 
         if (result.status === "Sent") {
@@ -438,7 +460,8 @@ export async function notifyBillChange(logId) {
                     CASE
                         WHEN ? = 'Sent' THEN NOW()
                         ELSE NULL
-                    END
+                    END,
+                ProcessingAt = NULL
             WHERE LogID = ?
               AND NotificationStatus = 'Processing'
             `,
@@ -459,7 +482,7 @@ export async function notifyBillChange(logId) {
 
     } catch (error) {
         console.error(
-            `[BILL CHANGE NOTIFICATION] LogID ${logId}:`,
+            `[BILL CHANGE NOTIFICATION] LogID ${id}:`,
             error.message
         );
 
@@ -469,11 +492,13 @@ export async function notifyBillChange(logId) {
                 await pool.execute(
                     `
                     UPDATE bill_change_logs
-                    SET NotificationStatus = 'Failed'
+                    SET
+                        NotificationStatus = 'Failed',
+                        ProcessingAt = NULL
                     WHERE LogID = ?
                       AND NotificationStatus = 'Processing'
                     `,
-                    [Number(logId)]
+                    [id]
                 );
             } catch (updateError) {
                 console.error(
@@ -486,11 +511,253 @@ export async function notifyBillChange(logId) {
         return {
             success: false,
             status: "Failed",
-            logId,
+            logId: id,
             error: error.message
         };
     }
 }
+
+// ==========================================
+// แจ้งเตือนลูกบ้านเมื่อมีการออกบิลใหม่
+// ==========================================
+
+export async function notifyNewBill(billId) {
+    let claimed = false;
+    const id = Number(billId);
+
+    try {
+        if (!Number.isInteger(id) || id <= 0) {
+            throw new Error("BillID ไม่ถูกต้อง");
+        }
+
+        // จองคิว: ส่งครั้งแรก, Retry และกู้คืนรายการ Processing ที่ค้าง
+        const [claimResult] = await pool.execute(
+            `
+            UPDATE bill_notification_logs
+            SET
+                RetryCount = RetryCount +
+                    CASE
+                        WHEN NotificationStatus IN ('Failed', 'Processing')
+                        THEN 1
+                        ELSE 0
+                    END,
+                NotificationStatus = 'Processing',
+                ProcessingAt = NOW()
+            WHERE BillID = ?
+              AND (
+                    NotificationStatus = 'Pending'
+                    OR (
+                        NotificationStatus = 'Failed'
+                        AND RetryCount < 3
+                    )
+                    OR (
+                        NotificationStatus = 'Processing'
+                        AND (
+                            ProcessingAt IS NULL
+                            OR ProcessingAt < NOW() - INTERVAL 10 MINUTE
+                        )
+                        AND RetryCount < 3
+                    )
+              )
+            `,
+            [id]
+        );
+
+        if (claimResult.affectedRows !== 1) {
+            return {
+                success: false,
+                status: "Skipped",
+                billId: id,
+                reason: "รายการไม่พร้อมส่ง ถูกประมวลผลแล้ว หรือ Retry ครบกำหนด"
+            };
+        }
+
+        claimed = true;
+
+        // ดึงข้อมูลบิลและ PublicToken สำหรับสร้างลิงก์
+        const [rows] = await pool.execute(
+            `
+            SELECT
+                b.BillID,
+                b.CustomerID,
+                b.Amount,
+                b.DueDate,
+                b.PublicToken,
+                DATE_FORMAT(b.BillingMonth, '%Y-%m') AS BillingMonthLabel,
+                DATE_FORMAT(b.DueDate, '%d/%m/%Y') AS DueDateLabel,
+                CONCAT(
+                    'WTR',
+                    DATE_FORMAT(b.BillingMonth, '%y%m'),
+                    '-',
+                    b.BillID
+                ) AS ReferenceNo,
+                c.CustomerName
+            FROM bills b
+            INNER JOIN customers c
+                ON c.CustomerID = b.CustomerID
+            WHERE b.BillID = ?
+              AND EXISTS (
+                    SELECT 1
+                    FROM bill_notification_logs q
+                    WHERE q.BillID = b.BillID
+                      AND q.NotificationStatus = 'Processing'
+              )
+            LIMIT 1
+            `,
+            [id]
+        );
+
+        if (rows.length === 0) {
+            throw new Error(`ไม่พบข้อมูลบิล ${id} หรือคิวไม่ได้อยู่ในสถานะ Processing`);
+        }
+
+        const bill = rows[0];
+
+        if (!bill.PublicToken) {
+            throw new Error(`บิล ${id} ไม่มี PublicToken`);
+        }
+
+        const frontendUrl = process.env.FRONTEND_PUBLIC_URL?.trim();
+
+        if (!frontendUrl) {
+            throw new Error("ไม่พบ FRONTEND_PUBLIC_URL ใน Backend .env");
+        }
+
+        const billUrl = new URL(frontendUrl);
+
+        if (!["http:", "https:"].includes(billUrl.protocol)) {
+            throw new Error("FRONTEND_PUBLIC_URL ต้องเป็น HTTP หรือ HTTPS");
+        }
+
+        billUrl.searchParams.set("page", "public-bill");
+        billUrl.searchParams.set("token", bill.PublicToken);
+
+        const monthParts = String(bill.BillingMonthLabel).split("-");
+        const thaiMonths = [
+            "มกราคม", "กุมภาพันธ์", "มีนาคม",
+            "เมษายน", "พฤษภาคม", "มิถุนายน",
+            "กรกฎาคม", "สิงหาคม", "กันยายน",
+            "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
+        ];
+
+        const monthIndex = Number(monthParts[1]) - 1;
+
+        if (
+            monthParts.length !== 2 ||
+            monthIndex < 0 ||
+            monthIndex > 11
+        ) {
+            throw new Error("รูปแบบ BillingMonth ไม่ถูกต้อง");
+        }
+
+        const thaiMonth =
+            `${thaiMonths[monthIndex]} ${Number(monthParts[0]) + 543}`;
+
+        let dueDateText = "-";
+
+        if (bill.DueDateLabel) {
+            const [day, month, year] = String(bill.DueDateLabel).split("/");
+            dueDateText = `${day}/${month}/${Number(year) + 543}`;
+        }
+
+        const message =
+            "💧 แจ้งใบแจ้งค่าน้ำประปา\n\n" +
+            `เรียน คุณ${bill.CustomerName}\n\n` +
+            "ระบบได้ออกใบแจ้งค่าน้ำประปารอบใหม่เรียบร้อยแล้ว\n\n" +
+            `📄 เลขที่ใบแจ้งหนี้: ${bill.ReferenceNo}\n` +
+            `📅 รอบบิล: ${thaiMonth}\n` +
+            `💰 ยอดชำระ: ${Number(bill.Amount).toFixed(2)} บาท\n` +
+            `⏰ วันครบกำหนดชำระ: ${dueDateText}\n\n` +
+            "ตรวจสอบรายละเอียดใบแจ้งหนี้ได้ที่ลิงก์นี้\n" +
+            billUrl.toString() +
+            "\n\nระบบประปาบ้านโสกเดื่อ";
+
+        const result = await notifyResident({
+            customerId: bill.CustomerID,
+            notificationType: "NEW_WATER_BILL",
+            message
+        });
+
+        let finalStatus;
+
+        if (result.status === "Sent") {
+            finalStatus = "Sent";
+        } else if (result.status === "Skipped") {
+            finalStatus = "NotRequired";
+        } else {
+            finalStatus = "Failed";
+        }
+
+        await pool.execute(
+            `
+            UPDATE bill_notification_logs
+            SET
+                NotificationStatus = ?,
+                NotificationSentAt =
+                    CASE
+                        WHEN ? = 'Sent' THEN NOW()
+                        ELSE NULL
+                    END,
+                ProcessingAt = NULL,
+                LastError = ?
+            WHERE BillID = ?
+              AND NotificationStatus = 'Processing'
+            `,
+            [
+                finalStatus,
+                finalStatus,
+                finalStatus === "Failed"
+                    ? (result.error || result.reason || "ส่ง LINE ไม่สำเร็จ").slice(0, 2000)
+                    : null,
+                id
+            ]
+        );
+
+        return {
+            success: result.status === "Sent",
+            status: finalStatus,
+            billId: id,
+            notificationId: result.notificationId || null,
+            error: result.error || result.reason || null
+        };
+
+    } catch (error) {
+        console.error(
+            `[NEW BILL NOTIFICATION] BillID ${id}:`,
+            error.message
+        );
+
+        if (claimed) {
+            try {
+                await pool.execute(
+                    `
+                    UPDATE bill_notification_logs
+                    SET
+                        NotificationStatus = 'Failed',
+                        ProcessingAt = NULL,
+                        LastError = ?
+                    WHERE BillID = ?
+                      AND NotificationStatus = 'Processing'
+                    `,
+                    [String(error.message).slice(0, 2000), id]
+                );
+            } catch (updateError) {
+                console.error(
+                    "[NEW BILL NOTIFICATION] Status update failed:",
+                    updateError.message
+                );
+            }
+        }
+
+        return {
+            success: false,
+            status: "Failed",
+            billId: id,
+            error: error.message
+        };
+    }
+}
+
 
 // ==========================================
 // แจ้งเตือน Admin ทุกคนที่เชื่อม LINE แล้ว

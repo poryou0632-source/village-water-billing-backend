@@ -11,13 +11,23 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-
 // ========================================
 // DATABASE
 // ========================================
 
-import { testConnection } from "./src/config/db.js";
+import {
+    pool,
+    testConnection
+} from "./src/config/db.js";
 
+// ========================================
+// NOTIFICATION SERVICE
+// ========================================
+
+import {
+    notifyBillChange,
+    notifyNewBill
+} from "./src/services/notificationService.js";
 
 // ========================================
 // MIDDLEWARE
@@ -32,7 +42,6 @@ import {
     errorHandler,
     notFoundHandler
 } from "./src/middleware/errorHandler.js";
-
 
 // ========================================
 // ROUTES
@@ -50,7 +59,6 @@ import residentRoutes from "./src/routes/residentRoutes.js";
 import verificationRoutes from "./src/routes/verificationRoutes.js";
 import lineRoutes from "./src/routes/lineRoutes.js";
 
-
 // ========================================
 // LINE CONTROLLER
 // ========================================
@@ -58,7 +66,6 @@ import lineRoutes from "./src/routes/lineRoutes.js";
 import {
     handleLineWebhook
 } from "./src/controllers/lineController.js";
-
 
 // ========================================
 // INITIALIZE EXPRESS
@@ -68,6 +75,189 @@ const app = express();
 
 const PORT = process.env.PORT || 5001;
 
+// ========================================
+// NOTIFICATION SCHEDULER CONFIG
+// ========================================
+
+const NOTIFICATION_INTERVAL = 5 * 60 * 1000;
+const NOTIFICATION_BATCH_SIZE = 50;
+
+let notificationSchedulerRunning = false;
+let notificationSchedulerTimer = null;
+
+// ========================================
+// PROCESS BILL CHANGE NOTIFICATIONS
+// ========================================
+
+async function processBillChangeNotifications() {
+    const [rows] = await pool.execute(
+        `
+        SELECT LogID
+        FROM bill_change_logs
+        WHERE
+            NotificationStatus = 'Pending'
+
+            OR (
+                NotificationStatus = 'Failed'
+                AND RetryCount < 3
+            )
+
+            OR (
+                NotificationStatus = 'Processing'
+                AND RetryCount < 3
+                AND (
+                    ProcessingAt IS NULL
+                    OR ProcessingAt < NOW() - INTERVAL 10 MINUTE
+                )
+            )
+
+        ORDER BY CreatedAt ASC
+        LIMIT ${NOTIFICATION_BATCH_SIZE}
+        `
+    );
+
+    if (rows.length === 0) {
+        console.log(
+            "[NOTIFICATION SCHEDULER] No pending bill-change notifications."
+        );
+        return;
+    }
+
+    console.log(
+        `[NOTIFICATION SCHEDULER] Found ${rows.length} bill-change notification(s).`
+    );
+
+    for (const row of rows) {
+        try {
+            const result = await notifyBillChange(row.LogID);
+
+            console.log(
+                `[NOTIFICATION SCHEDULER] Bill-change LogID ${row.LogID}: ${result.status}`
+            );
+        } catch (error) {
+            console.error(
+                `[NOTIFICATION SCHEDULER] Bill-change LogID ${row.LogID} failed:`,
+                error.message
+            );
+        }
+    }
+}
+
+// ========================================
+// PROCESS NEW BILL NOTIFICATIONS
+// ========================================
+
+async function processNewBillNotifications() {
+    const [rows] = await pool.execute(
+        `
+        SELECT BillID
+        FROM bill_notification_logs
+        WHERE
+            NotificationStatus = 'Pending'
+
+            OR (
+                NotificationStatus = 'Failed'
+                AND RetryCount < 3
+            )
+
+            OR (
+                NotificationStatus = 'Processing'
+                AND RetryCount < 3
+                AND (
+                    ProcessingAt IS NULL
+                    OR ProcessingAt < NOW() - INTERVAL 10 MINUTE
+                )
+            )
+
+        ORDER BY CreatedAt ASC
+        LIMIT ${NOTIFICATION_BATCH_SIZE}
+        `
+    );
+
+    if (rows.length === 0) {
+        console.log(
+            "[NOTIFICATION SCHEDULER] No pending new-bill notifications."
+        );
+        return;
+    }
+
+    console.log(
+        `[NOTIFICATION SCHEDULER] Found ${rows.length} new-bill notification(s).`
+    );
+
+    for (const row of rows) {
+        try {
+            const result = await notifyNewBill(row.BillID);
+
+            console.log(
+                `[NOTIFICATION SCHEDULER] New-bill BillID ${row.BillID}: ${result.status}`
+            );
+        } catch (error) {
+            console.error(
+                `[NOTIFICATION SCHEDULER] New-bill BillID ${row.BillID} failed:`,
+                error.message
+            );
+        }
+    }
+}
+
+// ========================================
+// RUN ALL NOTIFICATION QUEUES
+// ========================================
+
+async function processNotifications() {
+    if (notificationSchedulerRunning) {
+        console.log(
+            "[NOTIFICATION SCHEDULER] Previous job is still running."
+        );
+        return;
+    }
+
+    notificationSchedulerRunning = true;
+
+    try {
+        try {
+            await processBillChangeNotifications();
+        } catch (error) {
+            console.error(
+                "[NOTIFICATION SCHEDULER] Bill-change queue error:",
+                error.message
+            );
+        }
+
+        try {
+            await processNewBillNotifications();
+        } catch (error) {
+            console.error(
+                "[NOTIFICATION SCHEDULER] New-bill queue error:",
+                error.message
+            );
+        }
+    } finally {
+        notificationSchedulerRunning = false;
+    }
+}
+
+// ========================================
+// START NOTIFICATION SCHEDULER
+// ========================================
+
+function startNotificationScheduler() {
+    if (notificationSchedulerTimer) {
+        return;
+    }
+
+    console.log(
+        "[NOTIFICATION SCHEDULER] Started. Interval: 5 minutes."
+    );
+
+    processNotifications();
+
+    notificationSchedulerTimer = setInterval(
+        processNotifications,
+        NOTIFICATION_INTERVAL
+    );
+}
 
 // ========================================
 // CORS CONFIGURATION
@@ -83,14 +273,9 @@ app.use(cors({
     origin: allowedOrigins
 }));
 
-
 // ========================================
 // LINE OA WEBHOOK
-//
-// IMPORTANT:
 // ต้องอยู่ก่อน express.json()
-// เพราะ LINE Signature ต้องตรวจสอบ
-// จาก Raw Request Body ต้นฉบับ
 // ========================================
 
 app.post(
@@ -101,13 +286,11 @@ app.post(
     handleLineWebhook
 );
 
-
 // ========================================
 // GLOBAL JSON MIDDLEWARE
 // ========================================
 
 app.use(express.json());
-
 
 // ========================================
 // HEALTH CHECK
@@ -115,18 +298,14 @@ app.use(express.json());
 // ========================================
 
 app.get("/api/health", async (req, res) => {
-
     try {
-
         await testConnection();
 
         return res.json({
             status: "ok",
             database: "connected"
         });
-
     } catch (err) {
-
         console.error(
             "Health Check Error:",
             err
@@ -137,33 +316,14 @@ app.get("/api/health", async (req, res) => {
             database: "disconnected",
             message: err.message
         });
-
     }
-
 });
-
 
 // ========================================
 // API ROUTES
 // ========================================
 
-
-// ----------------------------------------
-// 1. AUTHENTICATION
-// ----------------------------------------
-
-app.use(
-    "/api/auth",
-    authRoutes
-);
-
-
-// ----------------------------------------
-// 2. RESIDENT API
-//
-// เฉพาะผู้ใช้ที่ Login
-// และ Role = Resident
-// ----------------------------------------
+app.use("/api/auth", authRoutes);
 
 app.use(
     "/api/resident",
@@ -172,120 +332,36 @@ app.use(
     residentRoutes
 );
 
+app.use("/api/line", lineRoutes);
 
-// ----------------------------------------
-// 3. LINE ACCOUNT MANAGEMENT
-//
-// POST   /api/line/link-token
-// GET    /api/line/status
-// DELETE /api/line/unlink
-//
-// Middleware อยู่ใน lineRoutes.js
-// ----------------------------------------
+app.use("/api/customers", customerRoutes);
 
-app.use(
-    "/api/line",
-    lineRoutes
-);
+app.use("/api/meter-readings", meterRoutes);
 
+app.use("/api/meter-workspace", meterWorkspaceRoutes);
 
-// ----------------------------------------
-// 4. CUSTOMER MANAGEMENT
-// ----------------------------------------
+app.use("/api/billing", billingRoutes);
 
-app.use(
-    "/api/customers",
-    customerRoutes
-);
+app.use("/api/payments", paymentRoutes);
 
+app.use("/api/ai", aiRoutes);
 
-// ----------------------------------------
-// 5. METER READING
-// ----------------------------------------
+app.use("/api/verifications", verificationRoutes);
 
-app.use(
-    "/api/meter-readings",
-    meterRoutes
-);
-
-
-// ----------------------------------------
-// 6. METER WORKSPACE
-// ----------------------------------------
-
-app.use(
-    "/api/meter-workspace",
-    meterWorkspaceRoutes
-);
-
-
-// ----------------------------------------
-// 7. BILLING MANAGEMENT
-// ----------------------------------------
-
-app.use(
-    "/api/billing",
-    billingRoutes
-);
-
-
-// ----------------------------------------
-// 8. PAYMENT MANAGEMENT
-// ----------------------------------------
-
-app.use(
-    "/api/payments",
-    paymentRoutes
-);
-
-
-// ----------------------------------------
-// 9. AI / OCR
-// ----------------------------------------
-
-app.use(
-    "/api/ai",
-    aiRoutes
-);
-
-
-// ----------------------------------------
-// 10. OCR VERIFICATION & GROUND TRUTH
-// ----------------------------------------
-
-app.use(
-    "/api/verifications",
-    verificationRoutes
-);
-
-
-// ----------------------------------------
-// 11. METER CHANGE REQUESTS
-// ----------------------------------------
-
-app.use(
-    "/api/meter-change-requests",
-    meterChangeRequestRoutes
-);
-
+app.use("/api/meter-change-requests", meterChangeRequestRoutes);
 
 // ========================================
 // ERROR HANDLING
 // ========================================
 
-// จัดการ API ที่ไม่มี Route รองรับ
 app.use(notFoundHandler);
-
-// จัดการ Error จากระบบทั้งหมด
 app.use(errorHandler);
-
 
 // ========================================
 // START SERVER
 // ========================================
 
 app.listen(PORT, async () => {
-
     console.log(
         `Village Water Billing API running at http://localhost:${PORT}`
     );
@@ -298,21 +374,18 @@ app.listen(PORT, async () => {
         "LINE Account API: /api/line"
     );
 
-    try {
+    startNotificationScheduler();
 
+    try {
         await testConnection();
 
         console.log(
             "Connected to TiDB Cloud successfully."
         );
-
     } catch (err) {
-
         console.error(
             "Could not connect to TiDB Cloud:",
             err.message
         );
-
     }
-
 });

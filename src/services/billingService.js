@@ -134,7 +134,11 @@ function formatLocalDate(date) {
 // POST /api/billing/generate
 // =====================================
 
-export async function generateBills(readingMonth, billingPool = pool) {
+export async function generateBills(
+    readingMonth,
+    billingPool = pool,
+    billChangeNotifier = notifyBillChange
+) {
     validateMonth(readingMonth);
 
     // รอบบิลใช้เดือนเดียวกับเดือนที่จดมิเตอร์
@@ -162,6 +166,7 @@ export async function generateBills(readingMonth, billingPool = pool) {
     let connectionReleased = false;
     let transactionCommitted = false;
     const pendingNotificationLogIds = [];
+    let newBillNotificationsQueued = 0;
 
     try {
         await connection.beginTransaction();
@@ -713,7 +718,7 @@ export async function generateBills(readingMonth, billingPool = pool) {
             // ---------------------------------
             const publicToken = createPublicToken();
 
-            await connection.query(
+            const [billInsertResult] = await connection.query(
                 `
                 INSERT INTO bills (
                     CustomerID,
@@ -740,6 +745,29 @@ export async function generateBills(readingMonth, billingPool = pool) {
                 ]
             );
 
+            const newBillID = billInsertResult.insertId;
+
+            if (!newBillID) {
+                throw new Error(
+                    `ไม่สามารถอ่าน BillID ของบิลใหม่สำหรับ ReadingID ${reading.ReadingID} ได้`
+                );
+            }
+
+            // สร้างคิวแจ้งเตือนพร้อมบิล ภายใน Transaction เดียวกัน
+            // Scheduler จะเป็นผู้ส่ง LINE หลังจาก Transaction นี้ Commit แล้ว
+            await connection.query(
+                `
+                INSERT INTO bill_notification_logs (
+                    BillID,
+                    NotificationStatus
+                )
+                VALUES (?, 'Pending')
+                `,
+                [newBillID]
+            );
+
+            newBillNotificationsQueued++;
+
             // เพิ่มตัวนับจำนวนบิลที่สร้างสำเร็จ
             created++;
 
@@ -759,7 +787,7 @@ export async function generateBills(readingMonth, billingPool = pool) {
         const notificationResults = await Promise.all(
             pendingNotificationLogIds.map(async (logId) => {
                 try {
-                    return await notifyBillChange(logId);
+                    return await billChangeNotifier(logId);
                 } catch (error) {
                     console.error(
                         `[BILL CHANGE NOTIFICATION] LogID ${logId}:`,
@@ -797,6 +825,7 @@ export async function generateBills(readingMonth, billingPool = pool) {
             created,
             updated,
             unchanged,
+            newBillNotificationsQueued,
             skippedCount: skipped.length,
             skipped,
             notificationSummary
