@@ -5,19 +5,24 @@ import json
 import os
 import time
 
-# รายชื่อภาพสลิปทั้งหมดที่ใช้ทดสอบ
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
+
 sample_files = [
     "sample_slip.jpg",
     "sample_slip_2.jpg",
     "ttb.jpg",
     "กรุงเทพ.jpg",
     "ทรูมันนี่.jpg",
-    "Kbank.jpg"
+    "Kbank.jpg",
+    "ออมสิน.jpg"
 ]
 
 total_start = time.perf_counter()
 
-for image_path in sample_files:
+for filename in sample_files:
+
+    image_path = os.path.join(SAMPLES_DIR, filename)
 
     print("\n" + "=" * 60)
     print("TEST:", image_path)
@@ -32,6 +37,20 @@ for image_path in sample_files:
         ocr_start = time.perf_counter()
 
         ocr_result = process_slip_file(image_path)
+
+        print("\n========== ALL OCR CANDIDATES ==========")
+
+        for candidate in ocr_result.get("candidates", []):
+            print("\n---", candidate.get("variant"), "---")
+
+            print("Confidence:",
+                candidate.get("confidence"))
+
+            print("Selection Score:",
+                candidate.get("selection_score"))
+
+            print("RAW TEXT:")
+            print(candidate.get("raw_text"))
 
         ocr_time = time.perf_counter() - ocr_start
 

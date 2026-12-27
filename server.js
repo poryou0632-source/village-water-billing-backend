@@ -53,6 +53,7 @@ import meterWorkspaceRoutes from "./src/routes/meterWorkspaceRoutes.js";
 import billingRoutes from "./src/routes/billingRoutes.js";
 import paymentRoutes from "./src/routes/paymentRoutes.js";
 import aiRoutes from "./src/routes/aiRoutes.js";
+import slipOcrEvaluationRoutes from "./src/routes/slipOcrEvaluationRoutes.js";
 import meterChangeRequestRoutes from "./src/routes/meterChangeRequestRoutes.js";
 import authRoutes from "./src/routes/authRoutes.js";
 import residentRoutes from "./src/routes/residentRoutes.js";
@@ -345,6 +346,8 @@ app.use("/api/billing", billingRoutes);
 app.use("/api/payments", paymentRoutes);
 
 app.use("/api/ai", aiRoutes);
+
+app.use("/api/ai/slip-ocr-evaluation", slipOcrEvaluationRoutes);
 
 app.use("/api/verifications", verificationRoutes);
 

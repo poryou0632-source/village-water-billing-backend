@@ -13,7 +13,8 @@ import {
 } from "../controllers/billingWorkspaceController.js";
 
 import {
-    requireAuth
+    requireAuth,
+    requireAdmin
 } from "../middleware/authMiddleware.js";
 
 const router = Router();
@@ -25,16 +26,21 @@ const router = Router();
 
 router.get(
     "/",
+    requireAuth,
+    requireAdmin,
     getBillingWorkspaceData
 );
 
 // =====================================
 // Export Billing PDF
 // GET /api/billing/export/pdf
+// เฉพาะ Admin เท่านั้น
 // =====================================
 
 router.get(
     "/export/pdf",
+    requireAuth,
+    requireAdmin,
     exportBilling
 );
 
@@ -53,6 +59,7 @@ router.get(
 // =====================================
 // Resident Billing Detail
 // GET /api/billing/:billId
+// ต้อง Login และตรวจสอบสิทธิ์เจ้าของบิล
 // =====================================
 
 router.get(
@@ -64,10 +71,13 @@ router.get(
 // =====================================
 // Generate Bills
 // POST /api/billing/generate
+// เฉพาะ Admin เท่านั้น
 // =====================================
 
 router.post(
     "/generate",
+    requireAuth,
+    requireAdmin,
     generateBilling
 );
 

@@ -49,7 +49,7 @@ BANK_NAMES = {
 }
 
 SENDER_LABELS = ["ผู้โอน", "จาก", "ต้นทาง"]
-RECEIVER_LABELS = ["ผู้รับ", "ไปยัง", "ไปที่", "ปลายทาง"]
+RECEIVER_LABELS = ["ผู้รับ", "ถึง", "ไปยัง", "ไปที่", "ปลายทาง"]
 
 AMOUNT_LABELS = [
     "จำนวนเงิน", "จำนวน", "ยอดเงิน", "amount", "total"
@@ -109,17 +109,35 @@ def compact_text(text: str) -> str:
 # =========================================================
 # BANK DETECTION
 # =========================================================
-
 def extract_bank_name(text: str) -> Optional[str]:
-    text_lower = normalize_text(text).lower()
+    normalized_text = normalize_text(text)
+    text_lower = normalized_text.lower()
 
+    # GSB: ตรวจสอบธนาคารต้นทางก่อน
+    # เพราะชื่อธนาคารปลายทางอาจปรากฏก่อนคำว่า by GSB
+    if re.search(r"\bby\s*gsb\b", text_lower):
+        return "ออมสิน"
+
+    # ตรวจสอบชื่อธนาคารต้นทางในข้อความหลังคำว่า "จาก"
+    sender_match = re.search(
+        r"จาก\s*\n(.+?)(?=\n(?:ถึง|ไปยัง|ไปที่|ผู้รับ)\b)",
+        normalized_text,
+        re.DOTALL
+    )
+
+    if sender_match:
+        sender_section = sender_match.group(1)
+
+        if "ออมสิน" in sender_section or "gsb" in sender_section.lower():
+            return "ออมสิน"
+
+    # Fallback ใช้กฎตรวจธนาคารเดิม
     for bank_name, keywords in BANK_NAMES.items():
         for keyword in keywords:
             if keyword.lower() in text_lower:
                 return bank_name
 
     return None
-
 
 # =========================================================
 # DATE AND TIME
@@ -421,6 +439,30 @@ def extract_amount(text: str) -> Optional[float]:
             for match in number_pattern.finditer(line):
                 add_candidate(match.group(1), 80)
 
+    # 4. Fallback: ยอดเงินเป็นตัวเลขทศนิยมเดี่ยว
+    # เช่น 800.00 ที่อยู่คนละบรรทัดกับคำว่า จำนวนเงิน
+    if not candidates:
+        for line in lines:
+            lower_line = line.lower()
+
+            # ไม่อ่านค่าธรรมเนียม
+            if any(label in lower_line for label in FEE_LABELS):
+                continue
+
+            # ไม่อ่านวันที่ เวลา หรือเลขอ้างอิง
+            if any(label.lower() in lower_line for label in REFERENCE_LABELS):
+                continue
+
+            # รับเฉพาะบรรทัดที่มีตัวเลขทศนิยม 2 ตำแหน่ง
+            match = re.fullmatch(
+                r"\s*(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})\s*",
+                line
+            )
+
+            if match:
+                value = match.group(0).strip()
+                add_candidate(value, 60)
+
     if not candidates:
         return None
 
@@ -432,40 +474,56 @@ def extract_amount(text: str) -> Optional[float]:
     return candidates[0]["amount"]
 
 
+
 # =========================================================
 # NAME EXTRACTION
 # =========================================================
 
 def is_bank_or_noise(line: str) -> bool:
-    lower_line = line.lower()
+    lower_line = compact_text(line).lower()
 
     noise_keywords = [
-        "kbank", "kasikorn", "กรุงไทย",
-        "krungthai", "scb", "ไทยพาณิชย์",
+        # Bank names
+        "kbank", "kasikorn", "กสิกรไทย",
+        "กรุงไทย", "krungthai",
+        "scb", "ไทยพาณิชย์",
         "bangkok bank", "ธนาคารกรุงเทพ",
         "กรุงเทพ", "กรุงศรี", "krungsri",
         "ttb", "tmbthanachart",
         "truemoney", "ทรูมันนี่",
+
+        # Payment services
         "prompt pay", "promptpay",
         "wallet", "วอลเล็ท",
-        "ธ.กสิกรไทย", "ธนาคาร",
-        "จำนวนเงิน", "ค่าธรรมเนียม",
+        "พร้อมเพย์", "ธนาคาร", "บัญชี",
+
+        # Transaction information
+        "จำนวนเงิน", "จำนวน", "ค่าธรรมเนียม",
         "เลขที่รายการ", "เลขที่อ้างอิง",
-        "รหัสอ้างอิง", "หมายเลขการทำรายการ",
-        "วันที่ทำรายการ", "วันเวลาทำรายการ",
-        "เวลาทำรายการ", "สแกน",
-        "สำเร็จ", "โอนเงิน",
-        "บัญชี", "ยอดเงิน",
-        "ค่าธรรมเนียม", "make",
-        "prompt", "pay"
+        "รหัสอ้างอิง", "หมายเลข",
+        "reference", "transaction",
+        "วันที่", "วันที", "วันเวลา",
+        "เวลาทำรายการ", "ยอดเงิน", "บาท",
+
+        # OCR noise and instructions
+        "สแกน", "ตรวจสอบ", "สลิป",
+        "รายละเอียด", "สำเร็จ", "โอนเงิน",
+        "รายการ", "qr code",
+        "สถานที่ทำรายการ", "สถานทีทำรายการ",
+        "เพื่อตรวจสอบ",
+
+        # App names and interface text
+        "make", "prompt", "pay"
     ]
 
     if any(keyword in lower_line for keyword in noise_keywords):
         return True
 
-    if re.search(r"\d{3,}", line):
+    # ชื่อบัญชีไม่ควรมีตัวเลข
+    if re.search(r"\d", line):
         return True
 
+    # ปฏิเสธบรรทัดที่มีแต่สัญลักษณ์
     if re.fullmatch(r"[\W_]+", line, flags=re.UNICODE):
         return True
 
@@ -479,7 +537,7 @@ def clean_name_candidate(line: str) -> Optional[str]:
     line = compact_text(line)
 
     line = re.sub(
-        r"^(ผู้โอน|ผู้รับ|จาก|ไปยัง|ไปที่|ต้นทาง|ปลายทาง)"
+        r"^(ผู้โอน|ผู้รับ|จาก|ถึง|ไปยัง|ไปที่|ต้นทาง|ปลายทาง)"
         r"\s*[:：]?\s*",
         "",
         line
@@ -488,7 +546,7 @@ def clean_name_candidate(line: str) -> Optional[str]:
     if not line or is_bank_or_noise(line):
         return None
 
-    if re.search(r"\d{3,}", line):
+    if re.search(r"\d", line):
         return None
 
     if not re.search(r"[ก-๙A-Za-z]", line):
@@ -504,7 +562,14 @@ def line_has_label(line: str, labels: list) -> bool:
     normalized = compact_text(line).lower()
 
     for label in labels:
-        if label.lower() in normalized:
+        # ต้องเป็นคำกำกับจริง ไม่ใช่ส่วนหนึ่งของคำอื่น
+        pattern = (
+            r"(?<![ก-๙A-Za-z])"
+            + re.escape(label.lower())
+            + r"(?![ก-๙A-Za-z])"
+        )
+
+        if re.search(pattern, normalized):
             return True
 
     return False
@@ -518,23 +583,22 @@ def extract_name_after_label(
 
     current = lines[start_index]
 
-    # ชื่ออยู่บรรทัดเดียวกับป้ายกำกับ
     for label in labels:
-        match = re.search(
-            re.escape(label),
-            current,
-            re.IGNORECASE
+        pattern = (
+            r"(?<![ก-๙A-Za-z])"
+            + re.escape(label)
+            + r"(?![ก-๙A-Za-z])"
         )
+
+        match = re.search(pattern, current, re.IGNORECASE)
 
         if match:
             remainder = current[match.end():].strip(" :：-")
-
             candidate = clean_name_candidate(remainder)
 
             if candidate:
                 return candidate
 
-    # ชื่ออยู่บรรทัดถัดไป
     for next_index in range(
         start_index + 1,
         min(start_index + 6, len(lines))
@@ -567,37 +631,41 @@ def extract_names(
         if line.strip()
     ]
 
-    sender_name = None
-    receiver_name = None
+    # -------------------------------------------------
+    # Extract names in original OCR order
+    # First name  = Sender
+    # Second name = Receiver
+    # -------------------------------------------------
 
-    # ค้นหาชื่อผู้โอน
-    for index, line in enumerate(lines):
-        if line_has_label(line, SENDER_LABELS):
-            sender_name = extract_name_after_label(
-                lines,
-                SENDER_LABELS,
-                index
-            )
+    name_candidates = []
 
-            if sender_name:
-                break
+    for line in lines:
 
-    # ค้นหาชื่อผู้รับ
-    for index, line in enumerate(lines):
-        if line_has_label(line, RECEIVER_LABELS):
-            receiver_name = extract_name_after_label(
-                lines,
-                RECEIVER_LABELS,
-                index
-            )
+        candidate = clean_name_candidate(line)
 
-            if receiver_name:
-                break
+        if candidate:
+            name_candidates.append(candidate)
 
-    # ไม่เดาชื่อจากข้อความแรก ๆ หากไม่มีป้ายกำกับ
-    # เพราะอาจเป็นชื่อธนาคารหรือข้อความอื่น
+        if len(name_candidates) == 2:
+            break
+
+    # -------------------------------------------------
+    # Assign names according to OCR order
+    # -------------------------------------------------
+
+    sender_name = (
+        name_candidates[0]
+        if len(name_candidates) >= 1
+        else None
+    )
+
+    receiver_name = (
+        name_candidates[1]
+        if len(name_candidates) >= 2
+        else None
+    )
+
     return sender_name, receiver_name
-
 
 # =========================================================
 # TRANSACTION REFERENCE
