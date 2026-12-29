@@ -30,6 +30,14 @@ import {
 } from "./src/services/notificationService.js";
 
 // ========================================
+// PAYMENT SLIP OCR BACKGROUND SERVICE
+// ========================================
+
+import {
+    recoverPendingPaymentSlipOcrJobs
+} from "./src/services/paymentSlipOcrBackgroundService.js";
+
+// ========================================
 // MIDDLEWARE
 // ========================================
 
@@ -385,9 +393,20 @@ app.listen(PORT, async () => {
         console.log(
             "Connected to TiDB Cloud successfully."
         );
+
+        // ========================================
+        // RECOVER PAYMENT SLIP OCR JOBS
+        // ========================================
+
+        await recoverPendingPaymentSlipOcrJobs();
+
+        console.log(
+            "[Payment Slip OCR] Recovery initialization completed."
+        );
+
     } catch (err) {
         console.error(
-            "Could not connect to TiDB Cloud:",
+            "Server startup database/OCR initialization error:",
             err.message
         );
     }

@@ -11,6 +11,14 @@ import {
     rejectPayment
 } from "../services/paymentService.js";
 
+import {
+    getPaymentSlipOcrResult
+} from "../services/paymentSlipOcrService.js";
+
+import {
+    savePaymentSlipOcrReview,
+    getPaymentSlipOcrReview
+} from "../services/paymentSlipOcrReviewService.js";
 // =====================================
 // POST /api/payments
 // =====================================
@@ -261,7 +269,7 @@ export async function getPaymentSlipController(req, res) {
         if (
             err.message === "ไม่พบรายการชำระเงิน" ||
             err.message === "ไม่พบไฟล์สลิปของรายการชำระเงินนี้"
-        ) {
+        ) {   
             return res.status(404).json({
                 success: false,
                 message: err.message
@@ -271,6 +279,146 @@ export async function getPaymentSlipController(req, res) {
         return res.status(502).json({
             success: false,
             message: "ไม่สามารถเปิดภาพสลิปจาก Google Drive ได้"
+        });
+    }
+}
+// =====================================
+// GET /api/payments/:paymentId/slip-ocr
+// ดึงผล OCR ที่ประมวลผลและบันทึกไว้แล้ว
+// ไม่เรียก Python OCR ซ้ำ
+// =====================================
+
+export async function getPaymentSlipOcrController(req, res) {
+    try {
+        const { paymentId } = req.params;
+
+        if (!/^\d+$/.test(paymentId || "") || Number(paymentId) <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "PaymentID ไม่ถูกต้อง"
+            });
+        }
+
+        const result = await getPaymentSlipOcrResult(paymentId);
+
+        if (!result) {
+            return res.status(404).json({
+                success: false,
+                message: "ยังไม่พบข้อมูล OCR ของรายการชำระเงินนี้",
+                data: null
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: result
+        });
+
+    } catch (err) {
+        console.error("Get Payment Slip OCR Error:", err);
+
+        return res.status(500).json({
+            success: false,
+            message: "ไม่สามารถดึงผล OCR ได้"
+        });
+    }
+}
+
+// =====================================
+// GET /api/payments/:paymentId/slip-ocr-review
+// ดึงผลการตรวจสอบ OCR ล่าสุด
+// =====================================
+
+export async function getPaymentSlipOcrReviewController(req, res) {
+    try {
+        const { paymentId } = req.params;
+
+        if (!/^\d+$/.test(paymentId || "") || Number(paymentId) <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "PaymentID ไม่ถูกต้อง"
+            });
+        }
+
+        const result = await getPaymentSlipOcrReview(paymentId);
+
+        return res.status(200).json({
+            success: true,
+            data: result
+        });
+
+    } catch (err) {
+        console.error("Get Payment Slip OCR Review Error:", err);
+
+        return res.status(500).json({
+            success: false,
+            message: "ไม่สามารถดึงผลการตรวจสอบ OCR ได้"
+        });
+    }
+}
+
+
+// =====================================
+// POST /api/payments/:paymentId/slip-ocr-review
+// บันทึกผลตรวจสอบ OCR โดย Admin
+// =====================================
+
+export async function savePaymentSlipOcrReviewController(req, res) {
+    try {
+        const { paymentId } = req.params;
+        const reviewerID = req.user?.UserID;
+
+        const { Details, Remark } = req.body || {};
+
+        if (!/^\d+$/.test(paymentId || "") || Number(paymentId) <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "PaymentID ไม่ถูกต้อง"
+            });
+        }
+
+        if (!reviewerID) {
+            return res.status(401).json({
+                success: false,
+                message: "กรุณาเข้าสู่ระบบใหม่"
+            });
+        }
+
+        const result = await savePaymentSlipOcrReview(
+            paymentId,
+            reviewerID,
+            Details,
+            Remark
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "บันทึกผลตรวจสอบ OCR เรียบร้อยแล้ว",
+            data: result
+        });
+
+    } catch (err) {
+        console.error("Save Payment Slip OCR Review Error:", err);
+
+        const clientErrors = [
+            "PaymentID ไม่ถูกต้อง",
+            "ไม่พบรายการชำระเงิน",
+            "ไม่พบข้อมูลผู้ตรวจสอบ",
+            "ยังไม่พบข้อมูล OCR ของรายการชำระเงินนี้",
+            "ข้อมูลตรวจสอบ OCR ไม่ครบทุกฟิลด์",
+            "พบชื่อฟิลด์ที่ไม่ถูกต้อง",
+            "พบฟิลด์ซ้ำในข้อมูลตรวจสอบ",
+            "กรุณาระบุผลการตรวจสอบทุกฟิลด์",
+            "รูปแบบค่าที่ตรวจสอบไม่ถูกต้อง"
+        ];
+
+        const isClientError =
+            clientErrors.includes(err.message) ||
+            err.message === "หมายเหตุต้องไม่เกิน 500 ตัวอักษร";
+
+        return res.status(isClientError ? 400 : 500).json({
+            success: false,
+            message: err.message || "ไม่สามารถบันทึกผลตรวจสอบ OCR ได้"
         });
     }
 }

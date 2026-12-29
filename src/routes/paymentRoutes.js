@@ -7,7 +7,10 @@ import {
     getPaymentByBill,
     approvePaymentController,
     rejectPaymentController,
-    getPaymentSlipController
+    getPaymentSlipController,
+    getPaymentSlipOcrController,
+    getPaymentSlipOcrReviewController,
+    savePaymentSlipOcrReviewController
 } from "../controllers/paymentController.js";
 
 import {
@@ -20,8 +23,7 @@ const router = Router();
 
 // =====================================
 // POST /api/payments
-// บันทึกการชำระเงิน
-// คงการทำงานเดิมไว้
+// บันทึกรายการชำระเงิน
 // =====================================
 
 router.post(
@@ -32,7 +34,7 @@ router.post(
 
 // =====================================
 // GET /api/payments
-// รายการชำระเงินทั้งหมด
+// ดึงรายการชำระเงินทั้งหมด
 // =====================================
 
 router.get(
@@ -43,7 +45,7 @@ router.get(
 
 // =====================================
 // GET /api/payments/bill/:billId
-// การชำระเงินของใบแจ้งหนี้
+// ดึงรายการชำระเงินตาม BillID
 // =====================================
 
 router.get(
@@ -77,9 +79,10 @@ router.patch(
     rejectPaymentController
 );
 
+
 // =====================================
 // GET /api/payments/:paymentId/slip
-// Admin views payment slip
+// Admin ดูภาพสลิปจาก Google Drive
 // =====================================
 
 router.get(
@@ -87,6 +90,45 @@ router.get(
     requireAuth,
     requireAdmin,
     getPaymentSlipController
+);
+
+
+// =====================================
+// GET /api/payments/:paymentId/slip-ocr
+// Admin ดึงผล OCR ที่บันทึกไว้ใน TiDB
+// ไม่เรียก Python OCR ซ้ำ
+// =====================================
+
+router.get(
+    "/:paymentId/slip-ocr",
+    requireAuth,
+    requireAdmin,
+    getPaymentSlipOcrController
+);
+
+// =====================================
+// GET /api/payments/:paymentId/slip-ocr-review
+// ดึงผลตรวจสอบ OCR ล่าสุด
+// =====================================
+
+router.get(
+    "/:paymentId/slip-ocr-review",
+    requireAuth,
+    requireAdmin,
+    getPaymentSlipOcrReviewController
+);
+
+
+// =====================================
+// POST /api/payments/:paymentId/slip-ocr-review
+// บันทึกผลตรวจสอบ OCR โดย Admin
+// =====================================
+
+router.post(
+    "/:paymentId/slip-ocr-review",
+    requireAuth,
+    requireAdmin,
+    savePaymentSlipOcrReviewController
 );
 
 export default router;

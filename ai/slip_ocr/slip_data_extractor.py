@@ -176,12 +176,12 @@ def normalize_month(month_text: str) -> Optional[int]:
 
 def extract_datetime_details(text: str) -> dict:
     """
-    รองรับ:
-    28 พ.ย. 69
-    28 พ.ย. 2569
-    28 Nov 2026 (numeric format handled separately)
-    28 พ.ย.6919:28
-    29 ต.ค. 67, 17:38 น.
+    Extract date and time from OCR text.
+
+    rawDateText:
+        Preserve the original date text detected by OCR.
+    transferDate:
+        Normalize to Gregorian YYYY-MM-DD.
     """
 
     text = normalize_digits(normalize_text(text))
@@ -197,6 +197,11 @@ def extract_datetime_details(text: str) -> dict:
 
     # -------------------------------------
     # Thai date
+    # รองรับ:
+    # 30 ธ.ค. 2569
+    # 30 ธ.ค.2569
+    # 30 ธค2569
+    # 28 พ.ย. 69
     # -------------------------------------
 
     thai_date_pattern = re.compile(
@@ -205,7 +210,7 @@ def extract_datetime_details(text: str) -> dict:
         rf"({THAI_MONTH_PATTERN})"
         rf"\.?\s*"
         rf"(\d{{2,4}})"
-        rf"(?=\s|[,，:]|[^\d]|$)",
+        rf"(?!\d)",
         re.IGNORECASE
     )
 
@@ -216,14 +221,15 @@ def extract_datetime_details(text: str) -> dict:
         month = normalize_month(match.group(2))
         year_raw = int(match.group(3))
 
-        gregorian_year, buddhist_year = convert_year(year_raw)
-
-        if year_raw < 100 or year_raw >= 2400:
-            calendar_type = "BE"
-        else:
-            calendar_type = "CE"
-
         if month:
+            gregorian_year, buddhist_year = convert_year(year_raw)
+
+            calendar_type = (
+                "BE"
+                if year_raw < 100 or year_raw >= 2400
+                else "CE"
+            )
+
             try:
                 date_obj = datetime(
                     gregorian_year,
@@ -232,7 +238,9 @@ def extract_datetime_details(text: str) -> dict:
                 )
 
                 result.update({
+                    # เก็บข้อความวันที่ตาม OCR
                     "rawDateText": match.group(0).strip(),
+
                     "calendarType": calendar_type,
                     "buddhistYear": buddhist_year,
                     "gregorianYear": gregorian_year,
@@ -304,7 +312,6 @@ def extract_datetime_details(text: str) -> dict:
         )
 
     return result
-
 
 def extract_datetime(
     text: str

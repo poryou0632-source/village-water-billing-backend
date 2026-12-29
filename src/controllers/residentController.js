@@ -1,3 +1,10 @@
+import {
+    enqueuePaymentSlipOcr
+} from "../services/paymentSlipOcrBackgroundService.js";
+
+import {
+    createPaymentSlipOcr
+} from "../services/paymentSlipOcrService.js";
 
 import {
     getResidentDashboardData,
@@ -512,11 +519,13 @@ export async function submitResidentPayment(req, res, next) {
             });
         }
 
+        // 1. Create payment draft
         paymentDraft = await createResidentPaymentDraft(
             customerID,
             req.body
         );
 
+        // 2. Upload slip to Google Drive
         uploadedFile = await uploadPaymentSlipToGoogleDrive({
             imageBuffer: req.file.buffer,
             fileName: req.file.originalname,
@@ -538,32 +547,53 @@ export async function submitResidentPayment(req, res, next) {
             );
         }
 
-        console.log("[PAYMENT DEBUG] Before finalizeResidentPayment", {
-            paymentID: paymentDraft.PaymentID,
-            billID: paymentDraft.BillID,
-            customerID
-        });
-
+        // 3. Finalize payment
         const result = await finalizeResidentPayment(
             customerID,
             paymentDraft.PaymentID,
             uploadedFile.fileId
         );
 
-        console.log("[PAYMENT DEBUG] After finalizeResidentPayment", {
-            paymentID: result.PaymentID,
-            billID: result.BillID,
-            status: result.Status
-        });
-        
         finalized = true;
 
-        console.log("[PAYMENT DEBUG] Sending response to frontend", {
-            paymentID: result.PaymentID,
-            billID: result.BillID,
-            status: result.Status
-        });
+        console.log(
+            "[PAYMENT] Resident payment finalized:",
+            {
+                paymentID: result.PaymentID,
+                billID: result.BillID,
+                status: result.Status
+            }
+        );
 
+        // 4. Create OCR record and enqueue background OCR
+        // OCR errors must not affect successful payment submission.
+        try {
+            await createPaymentSlipOcr(result.PaymentID);
+
+            enqueuePaymentSlipOcr(
+                result.PaymentID,
+                uploadedFile.fileId
+            ).catch((ocrError) => {
+                console.error(
+                    "[Payment Slip OCR] Background task error:",
+                    {
+                        paymentID: result.PaymentID,
+                        message: ocrError.message
+                    }
+                );
+            });
+
+        } catch (ocrQueueError) {
+            console.error(
+                "[Payment Slip OCR] Could not enqueue OCR:",
+                {
+                    paymentID: result.PaymentID,
+                    message: ocrQueueError.message
+                }
+            );
+        }
+
+        // 5. Return successful payment response
         return res.status(201).json({
             success: true,
             message: result.Message,
@@ -571,13 +601,14 @@ export async function submitResidentPayment(req, res, next) {
                 ...result,
                 GoogleDriveFileID: uploadedFile.fileId,
                 FileName: uploadedFile.fileName,
-                Storage: uploadedFile.storage
+                Storage: uploadedFile.storage,
+                OCRStatus: "Pending"
             }
         });
 
     } catch (err) {
 
-        // Cleanup เมื่อกระบวนการไม่สำเร็จ
+        // Cleanup only when payment has not been finalized.
         if (paymentDraft && !finalized) {
             try {
                 const deleted = await deleteResidentPaymentDraft(
@@ -599,7 +630,7 @@ export async function submitResidentPayment(req, res, next) {
                             });
 
                             console.log(
-                                "Payment slip deleted from Google Drive:",
+                                "Google Drive payment slip deleted:",
                                 paymentDraft.PaymentID
                             );
 
@@ -646,3 +677,4 @@ export async function submitResidentPayment(req, res, next) {
         next(err);
     }
 }
+
