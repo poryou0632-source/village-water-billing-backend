@@ -3,6 +3,7 @@ import { Router } from "express";
 
 import {
     createPaymentController,
+    recordCashPaymentController,
     getPaymentList,
     getPaymentByBill,
     approvePaymentController,
@@ -22,12 +23,27 @@ const router = Router();
 
 
 // =====================================
+// POST /api/payments/cash
+// Admin บันทึกรับเงินสดและยืนยันการชำระทันที
+// =====================================
+
+router.post(
+    "/cash",
+    requireAuth,
+    requireAdmin,
+    recordCashPaymentController
+);
+
+
+// =====================================
 // POST /api/payments
-// บันทึกรายการชำระเงิน
+// บันทึกรายการชำระเงิน (จำกัดเฉพาะ Admin)
 // =====================================
 
 router.post(
     "/",
+    requireAuth,
+    requireAdmin,
     createPaymentController
 );
 
@@ -56,7 +72,7 @@ router.get(
 
 // =====================================
 // PATCH /api/payments/:paymentId/verify
-// Admin อนุมัติการชำระเงิน
+// Admin อนุมัติการชำระเงินผ่าน QR
 // =====================================
 
 router.patch(
@@ -69,7 +85,7 @@ router.patch(
 
 // =====================================
 // PATCH /api/payments/:paymentId/reject
-// Admin ปฏิเสธการชำระเงิน
+// Admin ปฏิเสธการชำระเงินผ่าน QR
 // =====================================
 
 router.patch(
@@ -106,6 +122,7 @@ router.get(
     getPaymentSlipOcrController
 );
 
+
 // =====================================
 // GET /api/payments/:paymentId/slip-ocr-review
 // ดึงผลตรวจสอบ OCR ล่าสุด
@@ -130,5 +147,6 @@ router.post(
     requireAdmin,
     savePaymentSlipOcrReviewController
 );
+
 
 export default router;

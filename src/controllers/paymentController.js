@@ -1,14 +1,13 @@
-
-import { getPaymentSlipFileId } from "../services/paymentService.js";
-
 import { getPaymentSlipFromGoogleDrive } from "../services/googleDriveService.js";
 
 import {
     createPayment,
+    recordCashPayment,
     getPaymentByBillId,
     getPayments,
     approvePayment,
-    rejectPayment
+    rejectPayment,
+    getPaymentSlipFileId
 } from "../services/paymentService.js";
 
 import {
@@ -39,6 +38,7 @@ export async function createPaymentController(req, res) {
             "กรุณาระบุ BillID",
             "จำนวนเงินไม่ถูกต้อง",
             "วิธีชำระเงินไม่ถูกต้อง",
+            "รายการชำระเงินผ่านช่องทางนี้รองรับเฉพาะ QR",
             "ไม่พบใบแจ้งหนี้",
             "ใบแจ้งหนี้นี้ไม่สามารถรับชำระได้",
             "ใบแจ้งหนี้นี้มีรายการชำระที่กำลังดำเนินการหรือยืนยันแล้ว"
@@ -55,6 +55,60 @@ export async function createPaymentController(req, res) {
     }
 }
 
+
+// =====================================
+// POST /api/payments/cash
+// Admin บันทึกรับชำระเงินสด
+// =====================================
+
+export async function recordCashPaymentController(req, res) {
+    try {
+        const adminId = req.user?.UserID;
+
+        if (!adminId) {
+            return res.status(401).json({
+                success: false,
+                message: "กรุณาเข้าสู่ระบบก่อนใช้งาน"
+            });
+        }
+
+        const payment = await recordCashPayment(
+            req.body,
+            adminId
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "บันทึกรับเงินสดและยืนยันการชำระเรียบร้อยแล้ว",
+            data: payment
+        });
+
+    } catch (error) {
+        console.error("Record Cash Payment Error:", error);
+
+        const clientErrors = [
+            "กรุณาระบุ BillID ให้ถูกต้อง",
+            "ไม่พบข้อมูลผู้รับชำระเงิน",
+            "จำนวนเงินไม่ถูกต้อง",
+            "หมายเหตุต้องไม่เกิน 255 ตัวอักษร",
+            "เลขอ้างอิงธุรกรรมต้องไม่เกิน 100 ตัวอักษร",
+            "ไม่พบใบแจ้งหนี้",
+            "ใบแจ้งหนี้นี้ไม่อยู่ในสถานะที่สามารถรับเงินสดได้",
+            "ใบแจ้งหนี้นี้มีรายการชำระเงินอยู่แล้ว ไม่สามารถรับเงินซ้ำได้"
+        ];
+
+        const isClientError =
+            clientErrors.includes(error.message) ||
+            error.message.startsWith("ยอดชำระต้องเท่ากับยอดใบแจ้งหนี้");
+
+        return res.status(isClientError ? 400 : 500).json({
+            success: false,
+            message: isClientError
+                ? error.message
+                : "ไม่สามารถบันทึกรับเงินสดได้"
+        });
+    }
+}
 
 // =====================================
 // GET /api/payments

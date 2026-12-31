@@ -109,7 +109,7 @@ export function canAutoUpdateExistingBill(bill) {
         };
     }
 
-    if (!["Unpaid", "Overdue"].includes(bill.EffectiveStatus)) {
+    if (!["Unpaid", "Overdue", "NoCharge"].includes(bill.EffectiveStatus)) {
         return {
             allowed: false,
             reason: `บิลมีสถานะ ${bill.EffectiveStatus}`
@@ -628,9 +628,14 @@ export async function generateBills(
                         SET
                             UsageUnit = ?,
                             Amount = ?,
+                            Status = CASE
+                                WHEN ? = 0 THEN 'NoCharge'
+                                WHEN Status = 'NoCharge' THEN 'Unpaid'
+                                ELSE Status
+                            END,
                             UpdatedAt = CURRENT_TIMESTAMP
                         WHERE BillID = ?
-                            AND Status IN ('Unpaid', 'Overdue')
+                            AND Status IN ('Unpaid', 'Overdue', 'NoCharge')
                             AND NOT EXISTS (
                                 SELECT 1
                                 FROM payments p
@@ -640,6 +645,7 @@ export async function generateBills(
                         `,
                         [
                             usage,
+                            amount,
                             amount,
                             existingBill.BillID
                         ]
@@ -718,6 +724,10 @@ export async function generateBills(
             // ---------------------------------
             const publicToken = createPublicToken();
 
+            // ถ้ายอดค่าน้ำเป็น 0 ให้กำหนดสถานะ NoCharge
+            // หากมียอดค่าน้ำมากกว่า 0 ให้กำหนดสถานะ Unpaid
+            const billStatus = amount === 0 ? "NoCharge" : "Unpaid";
+
             const [billInsertResult] = await connection.query(
                 `
                 INSERT INTO bills (
@@ -731,7 +741,7 @@ export async function generateBills(
                     Status,
                     PublicToken
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Unpaid', ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 `,
                 [
                     reading.CustomerID,
@@ -741,6 +751,7 @@ export async function generateBills(
                     amount,
                     issueDate,
                     dueDate,
+                    billStatus,
                     publicToken
                 ]
             );

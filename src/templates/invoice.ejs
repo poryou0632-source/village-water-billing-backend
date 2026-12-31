@@ -40,11 +40,20 @@ const isReplacement = (bill) =>
   bill.NewInitialReading != null ||
   bill.NewMeterUsage != null;
 
+// ตรวจสอบบิลที่ไม่มีค่าใช้จ่าย
+const isNoCharge = (bill) =>
+  String(bill.Status || "").toLowerCase() === "nocharge" ||
+  Number(bill.Amount) === 0;
+
 const statusText = (status) => {
   const value = String(status || "").toLowerCase();
+
   if (value === "paid") return "ชำระแล้ว";
+  if (value === "nocharge") return "ไม่มีค่าใช้จ่าย";
   if (value === "cancelled" || value === "canceled") return "ยกเลิก";
   if (value === "overdue") return "เกินกำหนด";
+  if (value === "pendingverification") return "รอตรวจสอบการชำระ";
+
   return "รอชำระเงิน";
 };
 %>
@@ -155,6 +164,12 @@ const statusText = (status) => {
     font-size: 23px;
     font-weight: 800;
     line-height: 1.3;
+  }
+
+  .nocharge-message {
+    font-size: 10px;
+    font-weight: 700;
+    margin-top: 5px;
   }
 
   .status {
@@ -303,17 +318,28 @@ const statusText = (status) => {
 
     <div class="line">
       <span>กำหนดชำระ</span>
-      <span class="value"><%= fmtDate(bill.DueDate) %></span>
+      <span class="value">
+        <%= isNoCharge(bill) ? "-" : fmtDate(bill.DueDate) %>
+      </span>
     </div>
 
     <div class="amount-box">
-      <div class="amount-label">ยอดเงินที่ต้องชำระ</div>
-      <div class="amount"><%= fmtMoney(bill.Amount) %></div>
-      <div class="small">บาท</div>
+      <% if (isNoCharge(bill)) { %>
+        <div class="amount-label">ยอดค่าใช้น้ำประจำเดือน</div>
+        <div class="amount">0.00</div>
+        <div class="small">บาท</div>
+        <div class="nocharge-message">
+          ไม่มีค่าใช้จ่ายในรอบบิลนี้
+        </div>
+      <% } else { %>
+        <div class="amount-label">ยอดเงินที่ต้องชำระ</div>
+        <div class="amount"><%= fmtMoney(bill.Amount) %></div>
+        <div class="small">บาท</div>
+      <% } %>
     </div>
 
     <div class="status">
-      สถานะ: <%= statusText(bill.Status) %>
+      สถานะ: <%= isNoCharge(bill) ? "ไม่มีค่าใช้จ่าย" : statusText(bill.Status) %>
     </div>
 
     <div class="qr-section">
@@ -329,9 +355,18 @@ const statusText = (status) => {
     <div class="divider"></div>
 
     <div class="footer">
-      กรุณาชำระค่าน้ำภายในวันที่กำหนด<br>
-      สามารถสแกน QR Code เพื่อดูรายละเอียดใบแจ้งหนี้<br>
-      <div class="bold">ขอบคุณที่ใช้บริการประปาหมู่บ้านโสกเดื่อ</div>
+      <% if (isNoCharge(bill)) { %>
+        ใบแจ้งหนี้รอบนี้ไม่มียอดค้างชำระ<br>
+        ไม่มีรายการที่ต้องชำระเงินในรอบบิลนี้<br>
+      <% } else { %>
+        กรุณาชำระค่าน้ำภายในวันที่กำหนด<br>
+        สามารถสแกน QR Code เพื่อดูรายละเอียดใบแจ้งหนี้<br>
+      <% } %>
+
+      <div class="bold">
+        ขอบคุณที่ใช้บริการประปาหมู่บ้านโสกเดื่อ
+      </div>
+
       <% if (typeof supportPhone !== "undefined" && supportPhone) { %>
         ติดต่อสอบถาม: <%= supportPhone %>
       <% } %>

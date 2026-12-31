@@ -51,7 +51,7 @@ export async function getBillingWorkspaceData(req, res) {
 
         // =====================================
         // 3. Query Billing Workspace
-        // กรองตาม BillingMonth เท่านั้น
+        // แสดงประวัติทุกสถานะ รวม NoCharge
         // =====================================
 
         let rows = [];
@@ -72,6 +72,10 @@ export async function getBillingWorkspaceData(req, res) {
                     b.DueDate,
 
                     CASE
+                        WHEN b.Status = 'NoCharge'
+                             OR b.Amount = 0
+                            THEN 'NoCharge'
+
                         WHEN b.Status = 'Paid'
                             THEN 'Paid'
 
@@ -184,6 +188,11 @@ export async function getBillingWorkspaceData(req, res) {
 
             overdueBills: rows.filter(
                 row => row.EffectiveStatus === "Overdue"
+            ).length,
+
+            // จำนวนบิลที่ไม่มีค่าใช้จ่าย
+            noChargeBills: rows.filter(
+                row => row.EffectiveStatus === "NoCharge"
             ).length
         };
 

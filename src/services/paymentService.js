@@ -31,10 +31,10 @@ export async function createPayment(data) {
         throw new Error("จำนวนเงินไม่ถูกต้อง");
     }
 
-    const method = PaymentMethod || "Cash";
+    const method = PaymentMethod;
 
-    if (!["QR", "Cash"].includes(method)) {
-        throw new Error("วิธีชำระเงินไม่ถูกต้อง");
+    if (method !== "QR") {
+        throw new Error("รายการชำระเงินผ่านช่องทางนี้รองรับเฉพาะ QR");
     }
 
     const connection = await pool.getConnection();
@@ -62,6 +62,10 @@ export async function createPayment(data) {
         }
 
         const bill = bills[0];
+
+        if (bill.Status === "NoCharge" || Number(bill.Amount) === 0) {
+            throw new Error("ใบแจ้งหนี้นี้ไม่มีค่าใช้จ่าย ไม่ต้องชำระเงิน");
+        }
 
         if (["Paid", "Cancelled"].includes(bill.Status)) {
             throw new Error("ใบแจ้งหนี้นี้ไม่สามารถรับชำระได้");
@@ -150,6 +154,172 @@ export async function createPayment(data) {
     }
 }
 
+
+// =====================================
+// Record Cash Payment
+// Admin รับเงินสดและยืนยันการชำระทันที
+// =====================================
+
+export async function recordCashPayment(data, adminId) {
+    const {
+        BillID,
+        PaymentDate,
+        Amount,
+        TransactionRef,
+        Remark
+    } = data;
+
+    if (!BillID || !/^\d+$/.test(String(BillID))) {
+        throw new Error("กรุณาระบุ BillID ให้ถูกต้อง");
+    }
+
+    if (!adminId || !Number.isInteger(Number(adminId))) {
+        throw new Error("ไม่พบข้อมูลผู้รับชำระเงิน");
+    }
+
+    const paymentAmount = Number(Amount);
+
+    if (
+        Amount === undefined ||
+        Amount === null ||
+        !Number.isFinite(paymentAmount) ||
+        paymentAmount <= 0
+    ) {
+        throw new Error("จำนวนเงินไม่ถูกต้อง");
+    }
+
+    const remark = String(Remark || "").trim();
+
+    if (remark.length > 255) {
+        throw new Error("หมายเหตุต้องไม่เกิน 255 ตัวอักษร");
+    }
+
+    const transactionRef = String(TransactionRef || "").trim();
+
+    if (transactionRef.length > 100) {
+        throw new Error("เลขอ้างอิงธุรกรรมต้องไม่เกิน 100 ตัวอักษร");
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+        await connection.beginTransaction();
+
+        // ล็อกใบแจ้งหนี้ ป้องกันการรับชำระซ้ำ
+        const [bills] = await connection.query(
+            `
+            SELECT
+                BillID,
+                CustomerID,
+                Amount,
+                Status
+            FROM bills
+            WHERE BillID = ?
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [BillID]
+        );
+
+        if (bills.length === 0) {
+            throw new Error("ไม่พบใบแจ้งหนี้");
+        }
+
+        const bill = bills[0];
+
+        if (!["Unpaid", "Overdue"].includes(bill.Status)) {
+            throw new Error(
+                "ใบแจ้งหนี้นี้ไม่อยู่ในสถานะที่สามารถรับเงินสดได้"
+            );
+        }
+
+        const billAmount = Number(bill.Amount);
+
+        if (Math.abs(paymentAmount - billAmount) > 0.001) {
+            throw new Error(
+                `ยอดชำระต้องเท่ากับยอดใบแจ้งหนี้ ${billAmount.toFixed(2)} บาท`
+            );
+        }
+
+        // ตรวจสอบรายการชำระเงินที่ยังดำเนินการอยู่
+        const [existingPayments] = await connection.query(
+            `
+            SELECT PaymentID
+            FROM payments
+            WHERE BillID = ?
+              AND Status IN ('Pending', 'UnderReview', 'Verified')
+            LIMIT 1
+            `,
+            [bill.BillID]
+        );
+
+        if (existingPayments.length > 0) {
+            throw new Error(
+                "ใบแจ้งหนี้นี้มีรายการชำระเงินอยู่แล้ว ไม่สามารถรับเงินซ้ำได้"
+            );
+        }
+
+        // บันทึกรายการเงินสดและยืนยันโดย Admin ทันที
+        const [result] = await connection.query(
+            `
+            INSERT INTO payments (
+                BillID,
+                CustomerID,
+                Amount,
+                PaymentMethod,
+                PaymentDate,
+                Status,
+                TransactionRef,
+                Remark,
+                VerifiedBy,
+                VerifiedAt
+            )
+            VALUES (?, ?, ?, 'Cash', ?, 'Verified', ?, ?, ?, NOW())
+            `,
+            [
+                bill.BillID,
+                bill.CustomerID,
+                paymentAmount,
+                PaymentDate || new Date(),
+                transactionRef || null,
+                remark || null,
+                Number(adminId)
+            ]
+        );
+
+        // เปลี่ยนสถานะ Bill เป็น Paid
+        await connection.query(
+            `
+            UPDATE bills
+            SET Status = 'Paid'
+            WHERE BillID = ?
+            `,
+            [bill.BillID]
+        );
+
+        await connection.commit();
+
+        return {
+            PaymentID: result.insertId,
+            BillID: bill.BillID,
+            CustomerID: bill.CustomerID,
+            Amount: paymentAmount,
+            PaymentMethod: "Cash",
+            PaymentDate: PaymentDate || new Date(),
+            Status: "Verified",
+            VerifiedBy: Number(adminId),
+            BillStatus: "Paid",
+            TransactionRef: transactionRef || null,
+            Remark: remark || null
+        };
+
+    } catch (err) {
+        await connection.rollback();
+        throw err;
+    } finally {
+        connection.release();
+    }
+}
 
 // =====================================
 // Get Payment By Bill
@@ -251,6 +421,7 @@ export async function approvePayment(paymentId, adminId) {
                 PaymentID,
                 BillID,
                 Amount,
+                PaymentMethod,
                 Status
             FROM payments
             WHERE PaymentID = ?
@@ -265,6 +436,10 @@ export async function approvePayment(paymentId, adminId) {
         }
 
         const payment = payments[0];
+
+        if (payment.PaymentMethod !== "QR") {
+            throw new Error("สามารถอนุมัติได้เฉพาะรายการชำระผ่าน QR");
+        }
 
         if (!["Pending", "UnderReview"].includes(payment.Status)) {
             throw new Error("รายการชำระเงินนี้ไม่อยู่ในสถานะที่อนุมัติได้");
@@ -290,6 +465,10 @@ export async function approvePayment(paymentId, adminId) {
         }
 
         const bill = bills[0];
+
+        if (bill.Status === "NoCharge" || Number(bill.Amount) === 0) {
+            throw new Error("ใบแจ้งหนี้นี้ไม่มีค่าใช้จ่าย ไม่สามารถอนุมัติการชำระเงินได้");
+        }
 
         if (["Paid", "Cancelled"].includes(bill.Status)) {
             throw new Error("ใบแจ้งหนี้นี้ไม่สามารถอนุมัติการชำระเงินได้");
@@ -375,6 +554,7 @@ export async function rejectPayment(paymentId, adminId, remark) {
             SELECT
                 PaymentID,
                 BillID,
+                PaymentMethod,
                 Status
             FROM payments
             WHERE PaymentID = ?
@@ -389,6 +569,10 @@ export async function rejectPayment(paymentId, adminId, remark) {
         }
 
         const payment = payments[0];
+
+        if (payment.PaymentMethod !== "QR") {
+            throw new Error("สามารถปฏิเสธได้เฉพาะรายการชำระผ่าน QR");
+        }
 
         if (!["Pending", "UnderReview"].includes(payment.Status)) {
             throw new Error("รายการชำระเงินนี้ไม่อยู่ในสถานะที่ปฏิเสธได้");
@@ -445,7 +629,8 @@ export async function rejectPayment(paymentId, adminId, remark) {
                 UPDATE bills
                 SET Status = 'Unpaid'
                 WHERE BillID = ?
-                  AND Status = 'PendingVerification'
+                AND Status = 'PendingVerification'
+                AND Amount > 0
                 `,
                 [payment.BillID]
             );

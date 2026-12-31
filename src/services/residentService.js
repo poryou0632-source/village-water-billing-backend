@@ -111,37 +111,52 @@ export async function getResidentDashboardData(customerID) {
             COUNT(*) AS TotalBills,
 
             SUM(
-                CASE WHEN Status = 'Unpaid'
-                THEN 1 ELSE 0 END
+                CASE
+                    WHEN Status = 'Unpaid'
+                    AND Amount > 0
+                    THEN 1 ELSE 0
+                END
             ) AS UnpaidBills,
 
             SUM(
-                CASE WHEN Status = 'PendingVerification'
-                THEN 1 ELSE 0 END
+                CASE
+                    WHEN Status = 'PendingVerification'
+                    AND Amount > 0
+                    THEN 1 ELSE 0
+                END
             ) AS PendingBills,
 
             SUM(
-                CASE WHEN Status = 'Paid'
-                THEN 1 ELSE 0 END
+                CASE
+                    WHEN Status = 'Paid'
+                    THEN 1 ELSE 0
+                END
             ) AS PaidBills,
 
             SUM(
                 CASE
-                    WHEN Status = 'Unpaid'
+                    WHEN Status IN ('Unpaid', 'Overdue')
+                    AND Amount > 0
                     AND DueDate < CURDATE()
                     THEN 1 ELSE 0
                 END
             ) AS OverdueBills,
 
-            COALESCE(
-                SUM(
-                    CASE
-                        WHEN Status = 'Unpaid'
-                        THEN Amount ELSE 0
-                    END
-                ),
-                0
-            ) AS OutstandingAmount
+            SUM(
+                CASE
+                    WHEN Status IN ('Unpaid', 'Overdue')
+                    AND Amount > 0
+                    THEN Amount ELSE 0
+                END
+            ) AS OutstandingAmount,
+
+            SUM(
+                CASE
+                    WHEN Status = 'NoCharge'
+                    OR Amount = 0
+                    THEN 1 ELSE 0
+                END
+            ) AS NoChargeBills
 
         FROM bills
         WHERE CustomerID = ?
@@ -172,8 +187,6 @@ export async function getResidentDashboardData(customerID) {
         recentBills
     };
 }
-
-
 // ========================================
 // GET RESIDENT BILLS
 // ========================================
@@ -736,6 +749,7 @@ export async function finalizeResidentPayment(
                 BillID = ?
                 AND CustomerID = ?
                 AND Status = 'Unpaid'
+                AND Amount > 0
             `,
             [
                 payment.BillID,

@@ -581,6 +581,7 @@ export async function notifyNewBill(billId) {
                 b.BillID,
                 b.CustomerID,
                 b.Amount,
+                b.Status,
                 b.DueDate,
                 b.PublicToken,
                 DATE_FORMAT(b.BillingMonth, '%Y-%m') AS BillingMonthLabel,
@@ -612,6 +613,34 @@ export async function notifyNewBill(billId) {
         }
 
         const bill = rows[0];
+
+        // บิล NoCharge ไม่ต้องแจ้งเตือนเรียกเก็บเงิน
+        if (bill.Status === "NoCharge" || Number(bill.Amount) === 0) {
+            await pool.execute(
+                `
+                UPDATE bill_notification_logs
+                SET
+                    NotificationStatus = 'NotRequired',
+                    ProcessingAt = NULL,
+                    NotificationSentAt = NULL,
+                    LastError = NULL
+                WHERE BillID = ?
+                AND NotificationStatus = 'Processing'
+                `,
+                [id]
+            );
+
+            console.log(
+                `[NEW BILL NOTIFICATION] BillID ${id}: NoCharge, notification not required`
+            );
+
+            return {
+                success: true,
+                status: "NotRequired",
+                billId: id,
+                reason: "บิลยอด 0 บาท ไม่ต้องแจ้งเตือนเรียกเก็บเงิน"
+            };
+        }
 
         if (!bill.PublicToken) {
             throw new Error(`บิล ${id} ไม่มี PublicToken`);
